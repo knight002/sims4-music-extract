@@ -432,6 +432,41 @@ The complete Sims 4 install lives on a Windows machine on the LAN
 - Library reorganized in `$SIMS4_DIR`: the 166 layer-stem + 22 fullmix MP3s live in
   `layered/`; the 184 single-track MP3s stay at the top level. `MANIFEST.csv` paths
   updated accordingly (`layered/<file>` rows).
+
+---
+
+# Session 7: web radio player (Dec 18 2026)
+
+User wanted a shareable radio for friends: visit a URL on their web host and it
+plays the library shuffled. The layered MP3 set (188 files) was uploaded by the
+user to `public_html/simsradio/layered` on their hosting account; the 184 singles
+stay local by user's choice.
+
+## What was built — `tools/radio/index.php` (single file, PHP 5.4→8.5 compatible)
+- Recursive MP3 scan of the script directory → embedded JSON playlist (rebuilt
+  per page load; adding MP3s needs no redeploy).
+- Shuffle-forever radio: Fisher-Yates on load, reshuffle at queue end, autoplay
+  attempt on page load with a "Tune in" overlay fallback for autoplay-blocked
+  browsers; controls (play/next/prev/seek/volume persisted/reshuffle/up-next),
+  auto-skip on errors, keyboard shortcuts.
+- **Canvas 3D plumbob renderer** (no assets): bipyramid gem with beveled cut
+  facets (centroid pushed out 0.18 along normal, 3 sub-triangles per face),
+  per-face diffuse+specular from a fixed light, painter-sorted faces with
+  translucent backfaces (alpha 0.34), palette deep-teal→emerald→lime matched to
+  the Sims 4-era plumbob reference. Background: 18 gems, sizes 16–46 px, random
+  directions/speeds/spin/tilt, elastic edge bouncing + rare drift jitter; hero
+  gem spins 0.7→2.3 rad/s when playing with pulsing glow ring; title + overlay
+  gems; `prefers-reduced-motion` → static frame.
+- Bugs found while building: depth sort used a 2-element centroid's `[2]` (NaN →
+  broken painter order) — fixed to face-vertex mean z; face-orientation test
+  mixed rotated normal with unrotated centroid — fixed to rotated centroid.
+  Renderer validated offline by porting the math to Python/PIL and eyeballing
+  renders at several spin angles (`/tmp/opencode/gem_check.png`).
+- Deployed via scp over SSH (password auth; helper script in /tmp drives ssh/scp
+  through a pty since sshpass/expect are absent). PHP lint clean on the server;
+  page + embedded JS verified via curl + esprima parse.
+- Security: hosting password used only in-session via env var; never written to
+  any file, repo, or log. Repo docs keep host/user/domain generic.
 - Root volume back to ~9 GB free. **The LAN Windows machine is no longer needed** —
   everything extracted is local; SMB would only be required for future work on
   `.snr` voices / SCHl audio or re-extraction from packages not yet mirrored.
