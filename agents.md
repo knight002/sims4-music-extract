@@ -41,7 +41,7 @@ A DBPF is a key–value store: header → resource payloads → index. Entries a
 | `0x01EEF63A` | Audio Effects / music ("sns") | 9 · 113.4 MB | 10 · 66.6 MB | ~180 MB; community says music lives here |
 | `0xC202C770` | Music Data | 1 · 5 KB | 0 | Radio tracklist XML |
 | `0xFD04E3BE` | Audio Configuration | 36,245 · 3.8 MB | 0 | small config blobs |
-| `0x376840D7` | AVI | 90 · 230.3 MB | 0 | VP6 video (cinematics?) |
+| `0x376840D7` | ~~AVI~~ → SCHl/GSTR EA audio (see session 5) | 90 · 230.3 MB | 0 | ~~VP6 video~~ actually audio containers |
 | `0xD2DC5BAD` | Ambience | 14 | 0 | XML |
 | `0x73CB32C2` | Voice Effect | 14 | 0 | |
 | `0xC582D2FB` | Voice Plugin | 33 | 0 | |
@@ -304,3 +304,24 @@ demux produce copies of the full mix?
 - `decoded/dup_layers/` — 10 duplicate layer files (wav+mp3) moved aside.
 - Regenerated `*_fullmix.wav/.mp3` ×4 from unique layers.
 - `agents.md`, `README.md` updated; repo pushed (see git log).
+
+---
+
+# Session 5: package content survey (Dec 18 2026)
+
+## What's inside the two .package files (full type census + magic sampling)
+Both packages are **effectively 100% audio** — no textures/models/video:
+
+| Type | Content | Build1 | Build2 |
+|---|---|---|---|
+| `0x01A527DB` | Sim voice/SFX (`.snr`, EAL3 variant; avg 26 KB) | 27,993 · 721.8 MB | 28,471 · 738.1 MB |
+| `0x376840D7` | **SCHl/GSTR EA audio containers** (0.3–7.7 MB each) — *not* video as session 1 guessed; magic `53 43 48 6c` + `GSTR`; stock vgmstream fails ("failed opening" — its `ea_schl_abk.c` only knows SCHl inside EA ABK banks; standalone needs a new meta like sims4_sns) | 90 · 230.3 MB | 0 |
+| `0x01EEF63A` | music (`.sns`) — extracted ✓ | 9 · 113.4 MB | 10 · 66.6 MB |
+| `0xFD04E3BE` | tiny audio config/state blobs (66 B–4.5 KB; readable strings e.g. "AmbienceCameraZoomGCN") | 36,245 · 3.8 MB | 0 |
+| XML configs | radio tracklist (`0xC202C770`), **ModalMusicMappings** (`0x1A8506C5`: sound names like `mu_load_loop` → game modes — useful for future track mapping), UIEventModeMappings, ambience event lists, voice prefix/suffix mappings (`vo_actor…`), ObjectModifiers, PropX | ~50 KB total | 0 |
+
+## Missing packages (Resource.cfg lists the full game set)
+User's drive has only 2 of ~25: `ClientFullBuild0`, `3..8`, `ClientDeltaBuild0..8`,
+`ClipHeader`, `Strings_*`, `thumbnails*`, `UI*`, `magalog*`, `ConsoleTray`.
+Community: `ClientFullBuild0` holds ~450+ more `0x01EEF63A` music files → most radio music
+(and the 19-vs-44 tracklist gap) lives in packages not present.
