@@ -467,6 +467,26 @@ stay local by user's choice.
   page + embedded JS verified via curl + esprima parse.
 - Security: hosting password used only in-session via env var; never written to
   any file, repo, or log. Repo docs keep host/user/domain generic.
+
+### Session 7b: anti-bulk-download hardening (same day)
+User didn't want the set trivially downloadable. Key insight: renaming files
+alone is useless because the player *embedded the full playlist* in the page.
+Implemented three layers:
+1. `radio_tool.php setup` moved all 188 MP3s from `public_html/simsradio/layered`
+   to `~/radio_audio/<16-hex-token>.mp3` (outside web root) + `library.json`
+   token→original map. Old direct URLs now 404; `library.json` unreachable.
+2. `index.php` rewritten: no embedded playlist; `?a=next|peek|reshuffle` hand out
+   ONE track per request from a server-side per-session shuffle (PHP sessions);
+   `?a=stream&t=<token>` serves bytes with proper 200/206 + Content-Range
+   (first attempt returned 200 for ranges — PHP needs an explicit
+   `HTTP/1.1 206 Partial Content` header; fixed).
+3. Per-IP hourly flat-file rate limits: 240 playlist + 400 stream requests.
+Verified: page source contains zero `.mp3` strings; next/peek/reshuffle JSON ok;
+range requests return 206 with exact byte counts; bad tokens 404.
+Gotchas hit: `dirname(__DIR__)` from public_html/<sub>/ is public_html, not home
+— needed `dirname(dirname(__DIR__))`; overlay click must resume the already
+fetched track, not fetch a new one.
+`radio_tool.php add <file>` extends the library without redeploying.
 - Root volume back to ~9 GB free. **The LAN Windows machine is no longer needed** —
   everything extracted is local; SMB would only be required for future work on
   `.snr` voices / SCHl audio or re-extraction from packages not yet mirrored.

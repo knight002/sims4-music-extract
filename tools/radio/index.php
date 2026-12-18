@@ -1,46 +1,138 @@
 <?php
 // ---------------------------------------------------------------------------
-// SIMS RADIO — self-contained shuffle player for The Sims 4 music library.
-// Recursively scans this directory for .mp3 files, shuffles, plays forever.
-// Visuals: canvas-rendered 3D plumbob gems (faceted crystal, per-face lighting)
-//   - background particle field: random sizes/directions, bouncing off edges
-//   - hero plumbob spins faster + glows while music plays
-// PHP 5.4+ compatible. No external assets, no libraries.
+// SIMS RADIO — single-file web player (page + playlist API + streamed audio).
+//
+// Anti-bulk-download design:
+//   * MP3s live OUTSIDE the web root (../radio_audio/<token>.mp3) — no direct
+//     static URL exists; files are renamed to random 64-bit tokens.
+//   * The playlist is never embedded in the page. The player asks the server
+//     for ONE track at a time (server-side per-session shuffle, PHP sessions).
+//   * Per-IP hourly rate limits on playlist + stream endpoints.
+//   * stream.php-equivalent (a=stream) serves bytes with HTTP Range support.
+//
+// PHP 5.4+ compatible. No dependencies.
 // ---------------------------------------------------------------------------
-$root = __DIR__;
-$files = array();
-$it = new RecursiveIteratorIterator(
-    new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)
-);
-foreach ($it as $f) {
-    if ($f->isFile() && strtolower($f->getExtension()) === 'mp3') {
-        $files[] = substr($f->getPathname(), strlen($root) + 1);
-    }
-}
-sort($files);
+session_start();
 
-function pretty_name($rel) {
-    $base = basename($rel, '.mp3');
-    if (preg_match('/_(\d{4,6})_fullmix$/i', $base, $m)) {
-        return array('Piece ' . $m[1], 'FULL MIX');
-    }
-    if (preg_match('/_(\d{4,6})_layer(\d+)$/i', $base, $m)) {
-        return array('Piece ' . $m[1], 'LAYER ' . $m[2]);
-    }
-    if (preg_match('/_(\d{4,6})$/i', $base, $m)) {
-        return array('Track ' . $m[1], 'TRACK');
-    }
+define('LIB_DIR',  dirname(dirname(__DIR__)) . '/radio_audio');   // ~/radio_audio (outside web root)
+define('LIB_JSON', LIB_DIR . '/library.json');
+define('RL_DIR',   dirname(dirname(__DIR__)) . '/radio_rl');
+define('LIMIT_NEXT',   240);   // playlist requests / hour / ip
+define('LIMIT_STREAM', 400);   // track streams   / hour / ip
+
+$action = isset($_GET['a']) ? $_GET['a'] : '';
+
+// ---------------------------------------------------------------- helpers --
+function json_out($arr, $code = 200) {
+    http_response_code($code);
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    echo json_encode($arr);
+    exit;
+}
+
+function load_lib() {
+    $j = @file_get_contents(LIB_JSON);
+    $lib = $j ? json_decode($j, true) : null;
+    return is_array($lib) ? $lib : array();
+}
+
+function pretty_name($orig) {
+    $base = preg_replace('/\.mp3$/i', '', $orig);
+    if (preg_match('/_(\d{4,6})_fullmix$/i', $base, $m)) return array('Piece ' . $m[1], 'FULL MIX');
+    if (preg_match('/_(\d{4,6})_layer(\d+)$/i', $base, $m)) return array('Piece ' . $m[1], 'LAYER ' . $m[2]);
+    if (preg_match('/_(\d{4,6})$/i', $base, $m)) return array('Track ' . $m[1], 'TRACK');
     return array(str_replace('_', ' ', $base), '');
 }
 
-$playlist = array();
-foreach ($files as $rel) {
-    $url = implode('/', array_map('rawurlencode', explode('/', $rel)));
-    list($title, $kind) = pretty_name($rel);
-    $playlist[] = array('url' => $url, 'title' => $title, 'kind' => $kind);
+function rate_ok($kind, $limit) {
+    if (!is_dir(RL_DIR)) @mkdir(RL_DIR, 0755, true);
+    if (!is_dir(RL_DIR)) return true;   // cannot track -> allow
+    $f = RL_DIR . '/' . substr(md5(isset($_SERVER['REMOTE_ADDR']) ? $_SERVER['REMOTE_ADDR'] : '?'), 0, 16)
+         . '.' . $kind . '.' . floor(time() / 3600);
+    $n = is_file($f) ? count(file($f)) : 0;
+    if ($n >= $limit) return false;
+    @file_put_contents($f, date('c') . "\n", FILE_APPEND | LOCK_EX);
+    if (mt_rand(1, 300) === 1) {        // opportunistic cleanup of old buckets
+        foreach (glob(RL_DIR . '/*.' . $kind . '.*') as $old) {
+            if (filemtime($old) < time() - 7200) @unlink($old);
+        }
+    }
+    return true;
 }
-$count = count($playlist);
-$json  = json_encode($playlist);
+
+function shuffle_order($lib) {
+    $keys = array_keys($lib);
+    shuffle($keys);
+    $_SESSION['order'] = $keys;
+    $_SESSION['pos'] = 0;
+}
+
+function serve_stream($token) {
+    if (!preg_match('/^[0-9a-f]{16}$/', $token)) json_out(array('error' => 'bad token'), 400);
+    $path = LIB_DIR . '/' . $token . '.mp3';
+    if (!is_file($path)) json_out(array('error' => 'not found'), 404);
+    if (!rate_ok('stream', LIMIT_STREAM)) json_out(array('error' => 'rate limit'), 429);
+
+    $size = filesize($path);
+    $start = 0; $end = $size - 1; $partial = false;
+    if (isset($_SERVER['HTTP_RANGE']) && preg_match('/bytes=(\d*)-(\d*)/', $_SERVER['HTTP_RANGE'], $m)) {
+        $partial = true;
+        if ($m[1] === '') { $start = $size - (int)$m[2]; $end = $size - 1; }
+        else { $start = (int)$m[1]; if ($m[2] !== '') $end = min((int)$m[2], $size - 1); }
+        if ($start > $end || $start >= $size) {
+            header('HTTP/1.1 416 Range Not Satisfiable');
+            header("Content-Range: bytes */$size");
+            exit;
+        }
+    }
+    $len = $end - $start + 1;
+    header('Content-Type: audio/mpeg');
+    header('Accept-Ranges: bytes');
+    header('Content-Length: ' . $len);
+    if ($partial) {
+        header('HTTP/1.1 206 Partial Content');
+        header("Content-Range: bytes $start-$end/$size");
+    }
+    header('Cache-Control: private, max-age=0');
+    header('X-Content-Type-Options: nosniff');
+    $fh = fopen($path, 'rb');
+    fseek($fh, $start);
+    $remaining = $len;
+    while ($remaining > 0) {
+        $chunk = fread($fh, $remaining > 65536 ? 65536 : $remaining);
+        if ($chunk === false || $chunk === '') break;
+        echo $chunk;
+        $remaining -= strlen($chunk);
+        flush();
+        if (connection_aborted()) break;
+    }
+    fclose($fh);
+    exit;
+}
+
+// ------------------------------------------------------------ api actions --
+if ($action === 'stream') {
+    serve_stream(isset($_GET['t']) ? $_GET['t'] : '');
+}
+
+if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
+    if (!rate_ok('next', LIMIT_NEXT)) json_out(array('error' => 'rate limit'), 429);
+    $lib = load_lib();
+    if (!$lib) json_out(array('error' => 'library empty'));
+    if ($action === 'reshuffle') {
+        shuffle_order($lib);
+        json_out(array('ok' => 1));
+    }
+    if (!isset($_SESSION['order']) || count($_SESSION['order']) !== count($lib)) shuffle_order($lib);
+    if ($_SESSION['pos'] >= count($_SESSION['order'])) shuffle_order($lib);
+    $token = $_SESSION['order'][$_SESSION['pos'] % count($_SESSION['order'])];
+    if ($action === 'next') $_SESSION['pos']++;
+    list($title, $kind) = pretty_name($lib[$token]);
+    json_out(array('token' => $token, 'title' => $title, 'kind' => $kind));
+}
+
+// ------------------------------------------------------------------- page --
 ?>
 <!doctype html>
 <html lang="en">
@@ -134,7 +226,7 @@ $json  = json_encode($playlist);
   </div>
 
   <div class="now">
-    <div class="title" id="title"><?php echo $count ? '&nbsp;' : 'No music found on server'; ?></div>
+    <div class="title" id="title">connecting&hellip;</div>
     <div><span class="badge hidden" id="badge"></span></div>
   </div>
   <div class="next" id="next"></div>
@@ -152,7 +244,7 @@ $json  = json_encode($playlist);
   </div>
 
   <div class="vol">&#128266;<input type="range" id="vol" min="0" max="100" value="80"></div>
-  <div class="foot"><?php echo $count; ?> tracks &middot; random order &middot; endless</div>
+  <div class="foot">random order &middot; endless &middot; streamed one track at a time</div>
 </div>
 
 <div id="overlay" class="hidden">
@@ -165,36 +257,31 @@ $json  = json_encode($playlist);
 
 <script>
 (function () {
-  var PL = <?php echo $json; ?>;
-
   /* ================= plumbob gem renderer (canvas 3D) ================= */
   var GEM = (function () {
-    // vertices: 0=top apex, 1=bottom apex, 2..5 = equatorial ring (belt above center)
     var VERT = [[0, -1, 0], [0, 1, 0]];
     for (var i = 0; i < 4; i++) {
       var a = i * Math.PI / 2;
       VERT.push([Math.cos(a), -0.14, Math.sin(a)]);
     }
-    var FACES = [];   // [i0,i1,i2, isTop, shadeMul]
+    var FACES = [];
     var SHADE = [1.06, 0.84, 1.16, 0.92];
     for (var f = 0; f < 4; f++) {
       var j = (f + 1) % 4;
-      FACES.push([0, 2 + f, 2 + j, 1, SHADE[f]]);          // crown (top pyramid)
-      FACES.push([1, 2 + j, 2 + f, 0, SHADE[(f + 2) % 4]]); // pavilion (bottom)
+      FACES.push([0, 2 + f, 2 + j, 1, SHADE[f]]);
+      FACES.push([1, 2 + j, 2 + f, 0, SHADE[(f + 2) % 4]]);
     }
-    // palette: deep teal-green -> emerald -> lime highlight (Sims 4 gem)
     var DEEP = [13, 88, 72], MID = [47, 158, 88], HIGH = [193, 232, 92], SPEC = [236, 255, 240];
     function mix(a, b, t) { return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
     function gemColor(diff, spec, isTop, mul) {
       var c = diff < 0.5 ? mix(DEEP, MID, diff * 2) : mix(MID, HIGH, (diff - 0.5) * 2);
       c = [c[0] * mul, c[1] * mul, c[2] * mul];
-      if (isTop) c = mix(c, [205, 240, 110], 0.22 * diff);   // lime kiss on crown facets
+      if (isTop) c = mix(c, [205, 240, 110], 0.22 * diff);
       if (spec > 0) c = mix(c, SPEC, spec * 0.55);
       return 'rgb(' + (c[0] | 0) + ',' + (c[1] | 0) + ',' + (c[2] | 0) + ')';
     }
     var L = (function () { var l = [-0.45, -0.6, 0.66], n = Math.sqrt(l[0]*l[0]+l[1]*l[1]+l[2]*l[2]); return [l[0]/n, l[1]/n, l[2]/n]; })();
 
-    // draw one gem centered at (cx,cy); w=width px, h=height px
     function draw(ctx, cx, cy, w, h, spin, tilt, alpha, glow) {
       var cs = Math.cos(spin), sn = Math.sin(spin), ct = Math.cos(tilt), st = Math.sin(tilt);
       var R = { x: w / 2, y: h / 2 };
@@ -202,40 +289,36 @@ $json  = json_encode($playlist);
       for (i = 0; i < VERT.length; i++) {
         var v = VERT[i];
         var x = v[0] * cs - v[2] * sn, z = v[0] * sn + v[2] * cs, y = v[1];
-        var y2 = y * ct - z * st, z2 = y * st + z * ct;          // tilt
-        var s = 3.4 / (3.4 - z2);                                // perspective
+        var y2 = y * ct - z * st, z2 = y * st + z * ct;
+        var s = 3.4 / (3.4 - z2);
         proj.push([cx + x * s * R.x, cy + y2 * s * R.y, z2]);
       }
-      // faces with beveled centroid split (cut-gem look)
       var list = [];
       for (i = 0; i < FACES.length; i++) {
         var fc = FACES[i], a = proj[fc[0]], b = proj[fc[1]], c = proj[fc[2]];
         var vx = VERT[fc[0]], vy = VERT[fc[1]], vz = VERT[fc[2]];
         var mx = (vx[0]+vy[0]+vz[0])/3, my = (vx[1]+vy[1]+vz[1])/3, mz = (vx[2]+vy[2]+vz[2])/3;
         var mn = Math.sqrt(mx*mx+my*my+mz*mz) || 1;
-        // rotate centroid same as verts
         var rx = mx*cs - mz*sn, rz0 = mx*sn + mz*cs;
         var ry = my*ct - rz0*st, rz = my*st + rz0*ct;
-        var bx = rx + (rx/mn)*0.18, by = ry + (ry/mn)*0.18, bz = rz + (rz/mn)*0.18;
-        var bs = 3.4/(3.4-bz);
-        var cen = [cx + bx*bs*R.x, cy + by*bs*R.y];
-        // normal in rotated space (for lighting + culling)
+        var bs = 3.4/(3.4-rz);
+        var cen = [cx + (rx + (rx/mn)*0.18)*bs*R.x, cy + (ry + (ry/mn)*0.18)*bs*R.y];
         var e1 = [vy[0]-vx[0], vy[1]-vx[1], vy[2]-vx[2]], e2 = [vz[0]-vx[0], vz[1]-vx[1], vz[2]-vx[2]];
         var nx = e1[1]*e2[2]-e1[2]*e2[1], ny = e1[2]*e2[0]-e1[0]*e2[2], nz = e1[0]*e2[1]-e1[1]*e2[0];
         var nn = Math.sqrt(nx*nx+ny*ny+nz*nz) || 1; nx/=nn; ny/=nn; nz/=nn;
         var rnx = nx*cs - nz*sn, rnz = nx*sn + nz*cs, rny = ny;
         var rny2 = rny*ct - rnz*st, rnz2 = rny*st + rnz*ct;
-        if (rnx*rx + rny2*ry + rnz2*rz < 0) { rnx=-rnx; rny2=-rny2; rnz2=-rnz2; }  // outward
+        if (rnx*rx + rny2*ry + rnz2*rz < 0) { rnx=-rnx; rny2=-rny2; rnz2=-rnz2; }
         var diff = Math.max(0, rnx*L[0] + rny2*L[1] + rnz2*L[2]);
         var spec = Math.pow(diff, 9);
         list.push({ p: [a, b, cen, c], z: (a[2] + b[2] + c[2]) / 3, front: rnz2 > 0,
                     col: gemColor(diff, spec, fc[3], fc[4]) });
       }
-      list.sort(function (p, q) { return p.z - q.z; });   // far -> near
+      list.sort(function (p, q) { return p.z - q.z; });
       if (glow) { ctx.shadowColor = 'rgba(96,232,140,' + (0.55 * alpha) + ')'; ctx.shadowBlur = w * 0.55; }
       for (i = 0; i < list.length; i++) {
         var F = list[i];
-        ctx.globalAlpha = alpha * (F.front ? 1 : 0.34);   // crystal backfaces
+        ctx.globalAlpha = alpha * (F.front ? 1 : 0.34);
         ctx.fillStyle = F.col;
         ctx.beginPath();
         ctx.moveTo(F.p[0][0], F.p[0][1]);
@@ -271,7 +354,7 @@ $json  = json_encode($playlist);
   function seedParticles() {
     P = [];
     for (var i = 0; i < N; i++) {
-      var w = 16 + Math.random() * 30;                 // 16-46 px wide
+      var w = 16 + Math.random() * 30;
       var ang = Math.random() * Math.PI * 2;
       var spd = 18 + Math.random() * 46;
       P.push({
@@ -286,13 +369,13 @@ $json  = json_encode($playlist);
   function stepParticles(dt) {
     var W = innerWidth, H = innerHeight;
     for (var i = 0; i < P.length; i++) {
-      var p = P[i], rx = p.w / 2, ry = p.w * 1.05;   // gems are 2.1x taller than wide
+      var p = P[i], rx = p.w / 2, ry = p.w * 1.05;
       p.x += p.vx * dt; p.y += p.vy * dt; p.spin += p.spinV * dt;
       if (p.x < rx)     { p.x = rx;     p.vx =  Math.abs(p.vx); }
       if (p.x > W - rx) { p.x = W - rx; p.vx = -Math.abs(p.vx); }
       if (p.y < ry)     { p.y = ry;     p.vy =  Math.abs(p.vy); }
       if (p.y > H - ry) { p.y = H - ry; p.vy = -Math.abs(p.vy); }
-      if (Math.random() < 0.002) {                     // tiny jitter keeps paths organic
+      if (Math.random() < 0.002) {
         var a = Math.atan2(p.vy, p.vx) + (Math.random() - 0.5) * 0.6, s = Math.hypot(p.vx, p.vy);
         p.vx = Math.cos(a) * s; p.vy = Math.sin(a) * s;
       }
@@ -348,9 +431,7 @@ $json  = json_encode($playlist);
   if (reduced) { drawParticles(); drawGems(0); }
   else requestAnimationFrame(loop);
 
-  /* ================= radio logic ================= */
-  if (!PL.length) return;
-
+  /* ================= radio logic (server-fed playlist) ================= */
   var audio   = document.getElementById('audio'),
       overlay = document.getElementById('overlay'),
       card    = document.getElementById('card'),
@@ -360,15 +441,18 @@ $json  = json_encode($playlist);
       elSeek  = document.getElementById('seek'),
       elCur   = document.getElementById('cur'),
       elDur   = document.getElementById('dur'),
-      btnPlay = document.getElementById('play'),
-      order   = [], pos = 0, history = [], started = false, errors = 0, seeking = false;
+      btnPlay = document.getElementById('play');
 
-  function shuffle(a) {
-    for (var i = a.length - 1; i > 0; i--) {
-      var j = Math.floor(Math.random() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t;
-    }
-    return a;
+  var current = null, queue = [], history = [], started = false,
+      inFlight = false, errors = 0, seeking = false, retryTimer = null;
+
+  function api(params, cb, failcb) {
+    fetch('index.php?' + params, { credentials: 'same-origin' })
+      .then(function (r) { return r.json(); })
+      .then(cb)
+      .catch(function () { if (failcb) failcb(); });
   }
+
   function fmt(s) {
     if (!isFinite(s)) return '0:00';
     s = Math.max(0, Math.floor(s));
@@ -377,7 +461,7 @@ $json  = json_encode($playlist);
   function save() {
     try { localStorage.setItem('simsradio', JSON.stringify({v: audio.volume, m: audio.muted})); } catch (e) {}
   }
-  function load() {
+  function loadPrefs() {
     try {
       var s = JSON.parse(localStorage.getItem('simsradio') || '{}');
       if (typeof s.v === 'number') { audio.volume = s.v; document.getElementById('vol').value = Math.round(s.v * 100); }
@@ -385,55 +469,75 @@ $json  = json_encode($playlist);
     } catch (e) {}
   }
 
-  function showTrack(i) {
-    var t = PL[order[i]];
-    elTitle.textContent = t.title;
-    if (t.kind) {
-      elBadge.textContent = t.kind;
-      elBadge.className = 'badge' + (t.kind === 'FULL MIX' ? ' fm' : '');
+  function showTrack(e) {
+    elTitle.textContent = e.title;
+    if (e.kind) {
+      elBadge.textContent = e.kind;
+      elBadge.className = 'badge' + (e.kind === 'FULL MIX' ? ' fm' : '');
       elBadge.classList.remove('hidden');
     } else {
       elBadge.classList.add('hidden');
     }
-    var n = PL[order[(pos + 1) % order.length]];
-    elNext.textContent = 'up next: ' + n.title + (n.kind ? ' (' + n.kind.toLowerCase() + ')' : '');
   }
-
-  function playIndex(i) {
-    pos = ((i % order.length) + order.length) % order.length;
-    audio.src = PL[order[pos]].url;
-    var pp = audio.play();
-    if (pp && pp['catch']) pp['catch'](function () {});
-    showTrack(pos);
-    setPlayingUI(true);
+  function updateNext() {
+    elNext.textContent = queue.length ? ('up next: ' + queue[0].title + (queue[0].kind ? ' (' + queue[0].kind.toLowerCase() + ')' : '')) : '';
   }
-
-  function nextTrack(fromEnd) {
-    if (!fromEnd && pos >= 0) history.push(pos);
-    pos++;
-    if (pos >= order.length) { order = shuffle(order.map(function (_, i) { return i; })); pos = 0; }
-    playIndex(pos);
-  }
-
-  function prevTrack() {
-    if (audio.currentTime > 3) { audio.currentTime = 0; return; }
-    if (history.length) { playIndex(history.pop()); return; }
-    playIndex(pos - 1 < 0 ? order.length - 1 : pos - 1);
-  }
-
   function setPlayingUI(on) {
     playing = on;
     card.classList.toggle('playing', on);
     btnPlay.innerHTML = on ? '&#10073;&#10073;' : '&#9654;';
   }
 
+  function pump() {
+    if (inFlight || queue.length) return;
+    inFlight = true;
+    api('a=next', function (res) {
+      inFlight = false;
+      if (res.error) { showErr(res.error); return; }
+      queue.push(res);
+      if (!current) playEntry(queue.shift());
+      updateNext();
+    }, function () { inFlight = false; showErr('network error'); });
+  }
+
+  function playEntry(e) {
+    current = e;
+    audio.src = 'index.php?a=stream&t=' + e.token;
+    var pp = audio.play();
+    if (pp && pp['catch']) pp['catch'](function () {});
+    showTrack(e);
+    updateNext();
+    setPlayingUI(true);
+  }
+
+  function advance() {
+    if (current) history.push(current);
+    current = null;
+    if (queue.length) playEntry(queue.shift());
+    else pump();
+    pump();
+  }
+
+  function prevTrack() {
+    if (current && audio.currentTime > 3) { audio.currentTime = 0; return; }
+    if (history.length) { playEntry(history.pop()); return; }
+    if (queue.length) { history.push(current); playEntry(queue.shift()); }
+  }
+
+  function showErr(msg) {
+    elTitle.textContent = msg;
+    setPlayingUI(false);
+    if (retryTimer) return;
+    retryTimer = setTimeout(function () { retryTimer = null; pump(); }, 6000);
+  }
+
   audio.addEventListener('playing', function () { errors = 0; setPlayingUI(true); overlay.classList.add('hidden'); });
   audio.addEventListener('pause',   function () { setPlayingUI(false); });
-  audio.addEventListener('ended',   function () { nextTrack(true); });
+  audio.addEventListener('ended',   function () { advance(); });
   audio.addEventListener('error',   function () {
     errors++;
-    if (errors < 6) setTimeout(function () { nextTrack(true); }, 1200);
-    else { elTitle.textContent = 'Playback error — check server files'; setPlayingUI(false); }
+    if (errors < 6) setTimeout(advance, 1200);
+    else showErr('playback error');
   });
   audio.addEventListener('timeupdate', function () {
     if (seeking || !audio.duration) return;
@@ -452,34 +556,39 @@ $json  = json_encode($playlist);
     audio.volume = this.value / 100; audio.muted = false; save();
   });
   btnPlay.addEventListener('click', toggle);
-  document.getElementById('nextbtn').addEventListener('click', function () { nextTrack(false); });
+  document.getElementById('nextbtn').addEventListener('click', advance);
   document.getElementById('prev').addEventListener('click', prevTrack);
   document.getElementById('shuffle').addEventListener('click', function () {
-    order = shuffle(order.map(function (_, i) { return i; })); pos = 0; history = [];
-    playIndex(0);
+    queue = []; history = []; current = null;
+    api('a=reshuffle', function () { pump(); });
   });
   overlay.addEventListener('click', function () {
     overlay.classList.add('hidden');
-    if (!started) { started = true; playIndex(0); } else { audio.play(); }
+    if (!started) { started = true; if (current) audio.play(); else pump(); }
+    else { audio.play(); }
   });
   document.addEventListener('keydown', function (e) {
     if (e.code === 'Space') { e.preventDefault(); toggle(); }
-    else if (e.key === 'n' || e.key === 'N') nextTrack(false);
+    else if (e.key === 'n' || e.key === 'N') advance();
     else if (e.key === 'Backspace') { e.preventDefault(); prevTrack(); }
   });
 
   function toggle() {
-    if (!started) { started = true; overlay.classList.add('hidden'); playIndex(0); return; }
+    if (!started) { started = true; overlay.classList.add('hidden'); pump(); return; }
     if (audio.paused) audio.play(); else audio.pause();
   }
 
-  load();
-  order = shuffle(PL.map(function (_, i) { return i; }));
-  audio.src = PL[order[0]].url;
-  showTrack(0);
-  var p = audio.play();
-  if (p && p.then) p.then(function () { started = true; overlay.classList.add('hidden'); });
-  if (p && p['catch']) p['catch'](function () { overlay.classList.remove('hidden'); });
+  // boot: ask the server for the first track (no playlist in page source)
+  loadPrefs();
+  pump();
+  // if the browser blocks the first autoplay, the overlay appears on play() reject
+  var origPlay = audio.play.bind(audio);
+  audio.play = function () {
+    var p = origPlay();
+    if (p && p.then) p.then(function () { started = true; overlay.classList.add('hidden'); });
+    if (p && p['catch']) p['catch'](function () { if (!started) overlay.classList.remove('hidden'); });
+    return p;
+  };
 })();
 </script>
 </body>
