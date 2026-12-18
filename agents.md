@@ -325,3 +325,91 @@ User's drive has only 2 of ~25: `ClientFullBuild0`, `3..8`, `ClientDeltaBuild0..
 `ClipHeader`, `Strings_*`, `thumbnails*`, `UI*`, `magalog*`, `ConsoleTray`.
 Community: `ClientFullBuild0` holds ~450+ more `0x01EEF63A` music files → most radio music
 (and the 19-vs-44 tracklist gap) lives in packages not present.
+
+---
+
+# Session 6: full game install reachable over LAN (Dec 18 2026)
+
+The complete Sims 4 install lives on a Windows machine on the LAN
+(`smb://<windows-pc-ip>/the sims 4/`), already mounted in this user's session via gvfs-smb:
+
+- Shell path: `/run/user/<uid>/gvfs/smb-share:server=<windows-pc-ip>,share=the%20sims%204/`
+- Read speed ~5 MB/s over WiFi — fine for DBPF index reads + targeted resource extraction,
+  too slow for copying the whole 15 GB install (unnecessary anyway).
+- Contents: `Data/Client/` has ALL `ClientFullBuild0..8` + `ClientDeltaBuild0..8` +
+  `ClipHeader`, `Strings_ENG_US`, `UI`, `thumbnails*`, `magalog*`; `Delta/EP01..21`,
+  `Delta/GP01..13`, `Delta/FP01` per-expansion deltas; 639 `.package` files total.
+- Windows guest access is disabled (STATUS_ACCOUNT_DISABLED); the gvfs mount was
+  established interactively by the user in the file manager.
+- `dbpf_extract.read_index` is plain seek+read (no mmap) → works directly on the gvfs path.
+
+## Music survey over LAN (scan of remote packages, type 0x01EEF63A)
+| Package | Resources | Music files | Size |
+|---|---|---|---|
+| ClientFullBuild0 | 105,457 | **0** (community "450+ music" claim is outdated for this version) | — |
+| ClientFullBuild3 | 29,032 | 16 | 326.2 MB |
+| ClientFullBuild4 | 28,387 | 23 | 194.2 MB |
+| ClientFullBuild5 | 29,127 | 15 | 53.5 MB |
+| ClientFullBuild6/7/8 | ~14.6k each | 0 | — |
+
+→ +54 music files (~574 MB) available remotely; combined with the 19 local = 73 resources.
+
+### Delta + remaining-package scan (complete)
+- Base deltas `Data/Client/ClientDeltaBuild1..5`: **131 more music files** (18/20/28/39/26,
+  ~570 MB); DeltaBuild0/6/7/8: none.
+- Expansion deltas: EP01 (1 file, 4.2 MB), EP18 (1 file, 3.4 MB), GP02 (2 files, 8.0 MB);
+  all other EP02–21/GP01,03–13/FP01 deltas: none. `EP21/ClientDeltaBuild1.package` is a
+  96-byte empty DBPF placeholder (parse "failure" is expected).
+- No music in UI/magalog/Strings/ClipHeader/thumbnails*/Simulation* packages.
+- Remote `ClientFullBuild1/2` are identical to the local copies (same resource + music counts)
+  → nothing new to extract there.
+- **Local `ClientFullBuild1/2.package` on the external drive are being deleted by the user**
+  (redundant with the SMB copies; frees ~1.9 GB on a 99%-full drive). Keep
+  `extracted_music/ClientFullBuild1/2_type_01EEF63A/` (the 19 extracted music `.bin` files) —
+  they remain the decode source without needing the packages. After deletion, any re-extraction
+  from FullBuild1/2 requires the gvfs SMB mount (Windows machine on + share mounted).
+- **Total remote music: 189 files, ~1.16 GB raw ≈ 18 h of decoded audio** (EAL3 ~141 kbps).
+
+## Session 6 run: `remote_run.sh` (in /tmp/opencode, resumable)
+1. Stages symlinks with unique names (`EP01_/EP18_/GP02_ClientDeltaBuild0.package` — the
+   three share a basename, which would collide in extracted_music subdirs/file names).
+2. `extract_music.py` over SMB → raw `.bin` in `/tmp/opencode/remote_music` (root volume;
+   external drive too full for 1.16 GB of raw).
+3. Per file: `decode_music.sh <bin> <scratch_wav> decoded/mp3` → WAVs are transient
+   (deleted after each file), only 320k MP3s persist (WAV for 189 tracks ≈ 9 GB — doesn't
+   fit). Raw `.bin` deleted per package after decode (re-extractable over SMB).
+   Disk guard aborts below 800 MB free on /.
+4. `MANIFEST.csv` extended with the new MP3s (durations estimated from 320k CBR size).
+- Not done for this batch (space): per-file dedup of duplicate layer versions and
+  "most complete" marking — fullmixes of duplicate-containing pieces would double-count;
+  re-run compare/dedup later if any piece sounds off.
+- gvfs mount path: `/run/user/<uid>/gvfs/smb-share:server=<windows-pc-ip>,share=the%20sims%204`
+
+### Run notes (resume-safe)
+- All 189 resources extracted in run 1 (phase 2 complete). Run 1 was killed by the
+  harness at its explicit 600 s timeout (background jobs are stopped by an explicit
+  `timeout` parameter — omit it or chunk the work). 103 files decoded before the kill;
+  `/tmp/opencode/remote_resume.sh` (idempotent skip-guard) finished the rest + manifest.
+- Two special resources:
+  - `ClientDeltaBuild4_01EEF63A_00036`: stored size 0 — empty placeholder, nothing to decode.
+  - `ClientDeltaBuild3_01EEF63A_00016`: 3 MB, uncompressed (comp=0), header
+    `00 00 02 77 00 00 00 2f ...` — vgmstream "failed opening" (sibling files with the
+    same shape decode fine; possibly truncated/corrupt in-package or an unknown variant).
+    Raw .bin was deleted with its package dir; re-extract from SMB if worth investigating.
+
+### Session 6 final results
+- **187/189 remote music resources decoded** (2 special cases above). Library now:
+  - `decoded/mp3/`: **372 MP3s, ~21 h of music, ~2.7 GB** = 184 single tracks +
+    166 layer stems (22 multi-layer pieces; 18 new × 8 + local 8+3+8+3 unique) +
+    22 fullmixes.
+  - `decoded/wav/`: original 41 WAVs (new batch kept MP3-only — 189 tracks of WAV ≈ 9 GB).
+  - `decoded/dup_layers/`: 20 files (10 duplicate stems wav+mp3 from session-4 dedup;
+    the dedup script's mp3 move initially looked in the wav dir — fixed after the fact).
+  - `MANIFEST.csv`: 413 rows (41 wav + 372 mp3). Note: fullmixes of the 18 new
+    multi-layer pieces sum all 8 layers without duplicate-checking (see open item).
+- 18 new multi-layer pieces (8 stems + fullmix each): FullBuild3 ×9, FullBuild4 ×4,
+  DeltaBuild3 ×3, DeltaBuild4 ×1, DeltaBuild5 ×1. Local dedup findings suggest some may
+  contain duplicate versions — run compare/dedup if any fullmix sounds doubled/muddy.
+- User deleted local `ClientFullBuild1/2.package` from the external drive (redundant
+  with SMB copies; drive free space 1.8 GB → 7.3 GB). Extracted music `.bin`s kept.
+- Root volume after run: ~4.8 GB free (97% full) — the 2.7 GB MP3 library lives there.
