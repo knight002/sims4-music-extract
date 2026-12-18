@@ -425,8 +425,10 @@ The complete Sims 4 install lives on a Windows machine on the LAN
   duplicate stem MP3s — duplicate content is identical to kept layers, nothing lost).
 - **MP3 library relocated**: all 372 MP3s + `MANIFEST.csv` (filtered to mp3-only rows)
   moved to `$SIMS4_DIR` (the external drive's sims folder; 2.7 GB, drive now 4.8 GB free).
-  Repo `decoded/` removed. Raw sources for the original 19 tracks remain in
-  `$SIMS4_DIR/extracted_music/`.
+  Repo `decoded/` removed. `extracted_music/` (raw `.bin` sources for the original 19
+  tracks) deleted afterwards as redundant — MP3s are decoded and the source packages
+  live on the LAN machine (re-extractable via SMB when it's on). The tracklist files
+  (`MusicData_tracklist.xml`, `sims4_music_tracks.csv`, ~12 KB) were kept in `$SIMS4_DIR`.
 - Root volume back to ~9 GB free. **The LAN Windows machine is no longer needed** —
   everything extracted is local; SMB would only be required for future work on
   `.snr` voices / SCHl audio or re-extraction from packages not yet mirrored.
