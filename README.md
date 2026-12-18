@@ -81,13 +81,28 @@ tools/decode_music.sh "$SIMS4_DIR/extracted_music/ClientFullBuild1_type_01EEF63A
 layer as a standalone `.sns` (blocks of 2 frames) that the patched vgmstream decodes
 as-is.
 
+After decoding, `tools/compare_layers.py <wav_dir> <tag>` verifies layer independence
+(correlation matrices, coherence/chimera test, spectral balance), and
+`tools/dedup_layers.py <wav_dir> <tag>...` removes duplicate layer versions
+(correlation ≥ 0.995) and rebuilds the fullmix from unique layers only.
+
 ## Output layout
 
 | File | Meaning |
 |---|---|
 | `<name>.wav/.mp3` | single-stream radio/music track |
-| `<name>_layer0..7.wav/.mp3` | stereo layer stems of an 8-layer soundtrack piece |
-| `<name>_fullmix.wav/.mp3` | all 8 layers summed, peak-normalized |
+| `<name>_layerN.wav/.mp3` | unique layer of a multi-layer soundtrack piece (see below) |
+| `<name>_fullmix.wav/.mp3` | unique layers summed, peak-normalized |
+
+**Multi-layer soundtrack pieces** (the large 25–32 MB resources) store the same track as
+several parallel *nuanced versions* (build-up/intensity variants, not isolated instrument
+stems): loudness and arrangement density rise from layer 0 upward, adjacent versions share
+50–94% of their content, and the highest-numbered layer is the most complete ("final")
+version — that's the one to listen to for the full track. Some resources even store the
+same version multiple times (verified by correlation ≥0.998); duplicates were removed
+(`decoded/dup_layers/` locally) so each piece keeps only its unique layers, and the fullmix
+sums unique layers only (summing duplicates would double-count them). The sum of variants
+is a superposition, not how the game plays the piece — prefer the final layer.
 
 ## Notes
 

@@ -270,3 +270,37 @@ First batch decode: 15/19 files decoded as real music; 4 files (`1_00000`, `1_00
 - End-block payload: encrypted loop/index metadata (unresolved, not needed for playback).
 - `.snr` voice format (27k+28k files, ~1.4 GB): different header (`05 00 7d 00`), deferred.
 - Optional polish: upstream the `sims4_sns` meta to vgmstream (patch saved in tools/).
+
+---
+
+# Session 4 findings (Dec 18 2026): layer semantics verified; duplicates found; fullmix fixed
+
+## User question
+Individual layer files "seem mixed into the full" — are the layers really individual, or did the
+demux produce copies of the full mix?
+
+## Verification (tools in /tmp/opencode: compare_layers.py, dedup_layers.py)
+1. **Granule pairing is correct** — chimera test: mean |derivative| per phase mod 1152 samples.
+   A wrong (g0 of song A + g1 of song B) pairing would spike at every block boundary (ratio >>3,
+   sharp phase). Measured: control 1.06, all 32 layers 1.09–1.15 → every layer is coherent music.
+   vgmstream also reports no granule/PCM warnings on any layer file.
+2. **Layers are individual, not full-mix copies**: pairwise full-rate correlations mostly
+   0.0–0.9 (never 1.0 except true duplicates below), RMS spread 3.6× across layers, differing
+   low/high band profiles.
+3. **Layer semantics = nuanced versions of the SAME track** (build-up/intensity variants, not
+   isolated instrument stems): RMS rises monotonically l0→l7; adjacent versions share 50–94%
+   waveform content; the last/loudest version correlates 0.78–0.92 with the sum. Consistent with
+   the community "first layers have 1-2 instruments, building up" + "final version = last layers".
+   Practical "final version" of a piece = highest-index (loudest) unique layer.
+4. **DUPLICATES**: `1_00004` = 3 unique contents {l0≡l1, l2≡l3≡l4, l5≡l6≡l7}; `2_00007` =
+   {l0≡l2, l1≡l3≡l4, l5≡l6≡l7} (corr ≥0.998, 0.3–5% amplitude differences, source frames
+   NOT byte-identical → multiple encodings of the same content). `1_00000`/`1_00006`: 8 unique
+   (highest pair 0.94, kept).
+5. **Fullmix flaw fixed**: summing all 8 layers double/triple-counted duplicate contents.
+   Fullmixes regenerated from unique layers only (float sum, peak −0.45 dBFS). Duplicates moved
+   to `decoded/dup_layers/` (wav+mp3), MANIFEST.csv rewritten with "most complete version" marks.
+
+## Session 4 outputs
+- `decoded/dup_layers/` — 10 duplicate layer files (wav+mp3) moved aside.
+- Regenerated `*_fullmix.wav/.mp3` ×4 from unique layers.
+- `agents.md`, `README.md` updated; repo pushed (see git log).
