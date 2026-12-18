@@ -1,0 +1,136 @@
+#include "meta.h"
+#include "../util.h"
+#include "../coding/coding.h"
+#include "ea_eaac_streamfile.h"
+
+/* The Sims 4 - raw EA SNR/SNS v0 blocked streams with EALayer3 v1 audio.
+ * Found in package resources of type 0x01EEF63A (".sns" music/soundtrack) [The Sims 4 (PC)].
+ *
+ * The file is a chain of blocks with the same layout as EA's SNR/SNS v0 blocked streams
+ * (see ea_eaac_streamfile.h), but stored alone, without the EAAC/SNR header that would
+ * normally declare codec/channels/loops:
+ *
+ *   0x00 uint32be: flag(8) + size(24); size includes this header. 0x00=data, 0x80=end
+ *   0x04 uint32be: samples count of the block (1152=MPEG1 frame samples in most blocks;
+ *                  the first block subtracts the 529+576-sample decoder discard, so the
+ *                  sum of all blocks = total samples)
+ *   0x08 EALayer3 V1b frames (8b pcm_flag 0x00/0xEE + EA common header + MPEG data)
+ *
+ * The chain ends with a 0x80 "end block" (metadata) exactly at file end.
+ */
+
+VGMSTREAM* init_vgmstream_sims4_sns(STREAMFILE* sf) {
+    VGMSTREAM* vgmstream = NULL;
+    STREAMFILE* temp_sf = NULL;
+    off_t file_size, data_end = 0x00;
+    off_t block_offset = 0x00;
+    off_t num_samples = 0;
+    int channels = 0, sample_rate = 0;
+    int block_count = 0;
+    bool end_found = false;
+
+#ifdef VGM_USE_MPEG
+    mpeg_custom_config cfg = {0};
+#endif
+
+    /* checks */
+    if (!check_extensions(sf, "sns,bin,"))
+        return NULL;
+
+    file_size = get_streamfile_size(sf);
+    if (file_size < 0x100 || file_size > 0xF0000000) /* uint32 stream_size limit in the deblocker */
+        return NULL;
+
+    /* walk and validate the block chain */
+    while (block_offset < file_size) {
+        uint32_t header = read_u32be(block_offset, sf);
+        uint8_t flag = (header >> 24) & 0xFF;
+        uint32_t size = header & 0x00FFFFFF;
+
+        if (flag != 0x00 && flag != 0x80)
+            goto fail;
+        if (size < 0x09 || block_offset + size > file_size)
+            goto fail;
+
+        if (flag == 0x80) {
+            /* end block (metadata), should be exactly at file end */
+            if (block_offset + size != file_size)
+                goto fail;
+            end_found = true;
+            break;
+        }
+
+        /* data block: data must start with a valid V1b pcm_flag */
+        uint8_t pcm_flag = read_u8(block_offset + 0x08, sf);
+        if (pcm_flag != 0x00 && pcm_flag != 0xEE)
+            goto fail;
+
+        if (block_count == 0) {
+            /* get channels/sample rate from the first EA frame's common header
+             * (V1b: 8b pcm_flag, then 2b version + 2b sample rate + 2b channel mode + 2b mode ext) */
+            if (pcm_flag != 0x00)
+                goto fail; /* first frame can't be a PCM block (channels unknown yet) */
+
+            uint8_t h = read_u8(block_offset + 0x09, sf);
+            int vi = (h >> 6) & 0x03;
+            int si = (h >> 4) & 0x03;
+            int cm = (h >> 2) & 0x03;
+
+            static const int sample_rates[4][4] = { /* [version_index][sample_rate_index] */
+                { 11025, 12000,  8000,     0 }, /* MPEG2.5 */
+                {     0,     0,     0,     0 }, /* reserved */
+                { 22050, 24000, 16000,     0 }, /* MPEG2 */
+                { 44100, 48000, 32000,     0 }, /* MPEG1 */
+            };
+            if (vi == 1 || sample_rates[vi][si] == 0)
+                goto fail;
+
+            channels = (cm == 3) ? 1 : 2;
+            sample_rate = sample_rates[vi][si];
+        }
+
+        num_samples += read_u32be(block_offset + 0x04, sf);
+        block_count++;
+        block_offset += size;
+    }
+
+    if (!end_found || block_count < 2)
+        goto fail;
+
+    data_end = block_offset; /* audio data ends here (end block excluded) */
+
+    /* build the VGMSTREAM */
+    vgmstream = allocate_vgmstream(channels, false);
+    if (!vgmstream) goto fail;
+
+    vgmstream->sample_rate = sample_rate;
+    vgmstream->num_samples = num_samples;
+    vgmstream->meta_type = meta_SIMS4_SNS;
+    vgmstream->layout_type = layout_none;
+
+#ifdef VGM_USE_MPEG
+    /* custom IO removing the 8-byte block headers, so the EAL3 parser sees a raw stream
+     * (same mechanism as EA SNR/SNS EALayer3 in ea_eaac.c). stream_size stops before the
+     * end block, so its metadata isn't read as audio. */
+    temp_sf = setup_eaac_audio_streamfile(sf, 0, 0x05, 1, 0, 0, 0, (uint32_t)data_end);
+    if (!temp_sf) goto fail;
+
+    vgmstream->codec_data = init_mpeg_custom(temp_sf, 0x00, &vgmstream->coding_type, channels, MPEG_EAL31b, &cfg);
+    if (!vgmstream->codec_data) goto fail;
+
+    if (!vgmstream_open_stream(vgmstream, temp_sf, 0x00))
+        goto fail;
+
+    close_streamfile(temp_sf);
+    temp_sf = NULL;
+#else
+    goto fail;
+#endif
+
+    return vgmstream;
+
+fail:
+    close_streamfile(temp_sf);
+    close_vgmstream(vgmstream);
+    return NULL;
+}

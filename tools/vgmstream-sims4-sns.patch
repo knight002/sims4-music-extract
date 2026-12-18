@@ -1,0 +1,64 @@
+diff --git a/Makefile b/Makefile
+index 8d876fa..d5cdda9 100644
+--- a/Makefile
++++ b/Makefile
+@@ -183,8 +183,8 @@ else
+ 
+   VGM_MPEG ?= 0
+   ifneq ($(VGM_MPEG),0)
+-    LIBS_CFLAGS  += -DVGM_USE_MPEG
+-    LIBS_LDFLAGS += -lmpg123
++    LIBS_CFLAGS  += -DVGM_USE_MPEG -I/tmp/opencode/mpg123-dev/usr/include/x86_64-linux-gnu
++    LIBS_LDFLAGS += -L/tmp/opencode/mpg123-dev/lib -lmpg123
+   endif
+ 
+   VGM_G719 ?= 0
+diff --git a/src/formats.c b/src/formats.c
+index dce38d4..09e9e11 100644
+--- a/src/formats.c
++++ b/src/formats.c
+@@ -1568,6 +1568,7 @@ static const meta_info meta_info_list[] = {
+         {meta_XMA_UE5,              "Unreal Engine 5 XMA header"},
+         {meta_KA_SOUND,             "Knowledge Adventure KA Sound header"},
+         {meta_SYGN,                 "Bandai Namco SYGN header"},
++        {meta_SIMS4_SNS,            "The Sims 4 raw EA SNR/SNS blocks (EALayer3)"},
+ };
+ 
+ void get_vgmstream_coding_description(VGMSTREAM* vgmstream, char* dst, size_t dst_size) {
+diff --git a/src/meta/meta.h b/src/meta/meta.h
+index d1789cc..84ee6b4 100644
+--- a/src/meta/meta.h
++++ b/src/meta/meta.h
+@@ -377,6 +377,8 @@ VGMSTREAM * init_vgmstream_gcub(STREAMFILE * streamFile);
+ 
+ VGMSTREAM* init_vgmstream_maxis_xa(STREAMFILE* sf);
+ 
++VGMSTREAM* init_vgmstream_sims4_sns(STREAMFILE* sf);
++
+ VGMSTREAM* init_vgmstream_caff(STREAMFILE* sf);
+ 
+ VGMSTREAM * init_vgmstream_sab(STREAMFILE* streamFile);
+diff --git a/src/vgmstream_init.c b/src/vgmstream_init.c
+index be00f49..f0543ae 100644
+--- a/src/vgmstream_init.c
++++ b/src/vgmstream_init.c
+@@ -560,6 +560,7 @@ init_vgmstream_t init_vgmstream_functions[] = {
+     init_vgmstream_dtk,             /* semi-raw GC streamed files */
+     init_vgmstream_mpeg,            /* semi-raw MP3 */
+     init_vgmstream_btsnd,           /* semi-headerless */
++    init_vgmstream_sims4_sns,       /* The Sims 4 raw EA SNR/SNS blocks (EALayer3) */
+ 
+     init_vgmstream_dsp_interleaved, /* ill-defined DSP variations */
+     init_vgmstream_fsb_encrypted,   /* encrypted stuff (needs to decrypt first to detect)*/
+diff --git a/src/vgmstream_types.h b/src/vgmstream_types.h
+index f7fd9ad..d14e768 100644
+--- a/src/vgmstream_types.h
++++ b/src/vgmstream_types.h
+@@ -754,6 +754,7 @@ typedef enum {
+     meta_XMA_UE5,
+     meta_KA_SOUND,
+     meta_SYGN,
++    meta_SIMS4_SNS,         /* The Sims 4 raw EA SNR/SNS blocks (EALayer3) */
+ } meta_t;
+ 
+ #endif

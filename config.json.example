@@ -1,0 +1,4 @@
+{
+  "SIMS4_DIR": "/path/to/sims4/packages (dir containing ClientFullBuild*.package)",
+  "SIMS4_TMP_DIR": "/tmp/sims4-extract"
+}

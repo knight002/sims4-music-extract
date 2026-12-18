@@ -1,0 +1,9 @@
+# machine-specific paths (keep out of version control)
+config.json
+
+# decoded audio output (large; regenerate with tools/decode_music.sh)
+decoded/
+
+# python
+__pycache__/
+*.pyc

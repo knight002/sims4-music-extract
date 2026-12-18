@@ -1,0 +1,272 @@
+# The Sims 4 — Music Extraction (project notes)
+
+## Goal
+Extract playable music/audio from The Sims 4 game data packages on the external drive.
+
+## Path conventions (machine-specific paths are kept out of git)
+- `$SIMS4_DIR` — directory with the Sims 4 `.package` files + `extracted_music/` output.
+- `$TMP_DIR` — scratch/build area (vgmstream source tree, stripped streams, demuxed layers).
+- Real paths live in the gitignored `config.json` at the repo root (see `config.json.example`);
+  tools read them via `tools/config.py` (env vars `SIMS4_DIR` / `SIMS4_TMP_DIR` also work).
+
+## Source files
+| Path | Size | Resources |
+|---|---|---|
+| `$SIMS4_DIR/ClientFullBuild1.package` | 1,071,436,971 B (~1.07 GB) | 64,424 |
+| `$SIMS4_DIR/ClientFullBuild2.package` | 805,480,945 B (~805 MB) | 28,481 |
+| `$SIMS4_DIR/Resource.cfg` | lists all package files | — |
+| `$SIMS4_DIR/Resource_LE.cfg` | (unrelated Perl leftover) | — |
+
+## What these files are
+The Sims 4 base-game client data archives in **DBPF (Database Packed File) v2.1** format.
+A DBPF is a key–value store: header → resource payloads → index. Entries are keyed by a
+**TGI** triplet (Type / Group / Instance). Every resource in these two files is stored
+**uncompressed** (compression flag 0x0000), so extraction is a straight byte-range read.
+
+### DBPF header layout (v2.1, little-endian)
+- `0x00` magic `"DBPF"`; `0x04` major=2; `0x08` minor=1
+- `0x24` index entry count; `0x2C` index size; `0x40` index position
+- The index sits at the **end** of the file. Index entry: type, group, instance_hi,
+  instance_lo, file_offset, size, decompressed_size, compression(2B)+commit(2B).
+
+### Working parsers (this project)
+- `tools/dbpf_enum.py` — enumerate resource types/sizes.
+- `tools/dbpf_extract.py` — extract resources of given type(s).
+- `tools/music_analyze.py` — parse the Music Data tracklist XML.
+
+## Resource types found (audio-relevant)
+| Type ID | Label | Build1 | Build2 | Notes |
+|---|---|---|---|---|
+| `0x01A527DB` | Audio Vocals / voice ("snr") | 27,993 · 721.8 MB | 28,471 · 738.1 MB | ~1.4 GB total; Sim speech/voice |
+| `0x01EEF63A` | Audio Effects / music ("sns") | 9 · 113.4 MB | 10 · 66.6 MB | ~180 MB; community says music lives here |
+| `0xC202C770` | Music Data | 1 · 5 KB | 0 | Radio tracklist XML |
+| `0xFD04E3BE` | Audio Configuration | 36,245 · 3.8 MB | 0 | small config blobs |
+| `0x376840D7` | AVI | 90 · 230.3 MB | 0 | VP6 video (cinematics?) |
+| `0xD2DC5BAD` | Ambience | 14 | 0 | XML |
+| `0x73CB32C2` | Voice Effect | 14 | 0 | |
+| `0xC582D2FB` | Voice Plugin | 33 | 0 | |
+| `0x4115F9D5` | Sound Mix Properties | 18 | 0 | |
+
+## The music tracklist (extracted)
+Resource `0xC202C770` is an XML `<MusicData>` document:
+- 7 genre stations: Electronica, Pop, Romance, Alternative, Blues, Classical, Sim Retro.
+- 44 tracks with Title + Artist (e.g. Overwerk — "Pressure", Steve Jablonsky — "The Sims 3 Theme").
+- Saved to:
+  - `$SIMS4_DIR/extracted_music/sims4_music_tracks.csv`
+  - `$SIMS4_DIR/extracted_music/MusicData_tracklist.xml`
+- Raw `0x01EEF63A` resources extracted to `$SIMS4_DIR/extracted_music/ClientFullBuild{1,2}_type_01EEF63A/`.
+
+## The audio encoding: EA-Layer3
+The audio (`0x01A527DB` + `0x01EEF63A`) is encoded in **EA-Layer3**, EA's proprietary codec
+(used in The Sims 3/4, Medieval, many EA games).
+- **ffmpeg cannot decode it** (no decoder; rejects the files as "Invalid data").
+- **vgmstream has an EALayer3 decoder** — `src/coding/mpeg_custom_utils_ealayer3.c`
+  (reverse-engineered by Zench). BUT vgmstream only accepts EALayer3 inside EA container
+  formats (EAAC header / EA SCHL). The Sims 4 stores it as **raw headerless streams**, so
+  vgmstream-cli rejects them ("failed opening").
+- Reference decoder: Zench's `ealayer3.exe` — `bitbucket.org/Zenchreal/ealayer3` (Windows binary).
+
+## Open question
+`0x01EEF63A` has only 19 files but the radio tracklist has 44 tracks. Need to confirm where the
+actual radio-music audio lives (packed into the 19 files, inside `0x01A527DB`, or in other
+ClientFullBuild packages the user doesn't have). Resolve during decode.
+
+## Environment / tools
+- ffmpeg 8.0.1 (no EALayer3 decoder).
+- vgmstream source cloned at `$TMP_DIR/vgmstream-src` (has the EALayer3 decoder).
+- Prebuilt vgmstream-cli r2168 at `$TMP_DIR/vgs/vgmstream-cli`.
+- Build deps present: libvorbis, libmpg123, libspeex, libao. gcc/make/autoconf available; **cmake NOT installed**.
+- GitHub reachable (SSH key authenticates as `knight002`); bitbucket reachable.
+
+## Plan (route 1: build + patch vgmstream)
+1. Build vgmstream from source.
+2. Understand the EALayer3 frame format; determine sample rate / channel config.
+3. Add a meta parser so vgmstream recognizes The Sims 4 raw EALayer3 streams.
+4. Decode to WAV, convert with ffmpeg to MP3/FLAC.
+5. Map decoded audio back to the tracklist.
+
+## Status
+- [x] Identified files + DBPF format; parsed both indexes.
+- [x] Extracted radio tracklist (44 tracks) → CSV/XML.
+- [x] Extracted raw `0x01EEF63A` audio.
+- [x] Build vgmstream from source (`$TMP_DIR/vgmstream-src`, `cli/vgmstream-cli` built with `make`).
+- [x] **Reverse-engineered the Sims 4 `.sns` container format** (see below) — block chain decoded 100%.
+- [x] Patched vgmstream (`meta/sims4_sns.c`) + rebuilt with mpg123 — **19/19 files decode**.
+- [x] Cracked the 4 multi-layer (8-stereo-layer soundtrack) files via `tools/sns_demux.py`.
+- [x] Decoded everything → 51 WAV + 51 MP3 (15 tracks + 32 layer stems + 4 fullmixes).
+- [ ] Map decoded audio to the 44-track tracklist (needs listening / more packages).
+
+---
+
+# Session 2 findings (Dec 17 2026): the `.sns` format is fully reverse-engineered
+
+## Community/source research
+- Web confirms: music = type `0x01EEF63A` files with **`.sns`** extension; voice/SFX = `0x01A527DB` **`.snr`**.
+- Community tool is Ben Moench's *"EA Layer 3 Stream Extractor/Decoder 0.7.0"* (`ealayer3.exe`, Windows).
+  - A user report for `.snr` files: needed `-i 12` (12-byte offset) and reported **"EAL3 ver. 5 correct"** —
+    so `.snr` has its own header and possibly an EAL3 variant vgmstream doesn't name that way.
+  - Newer repo `vroomvroomxcx/ealayer3decoder` (Oct 2025) targets Sims 3/4 (batch scripts + guide; GitHub fetch failed, unexplored).
+- vgmstream itself hints at this format: `mpeg_custom_utils_ealayer3.c:303` —
+  *"read V1'a' (in SCHl) and **V1'b' (in SNS)** EALayer3 frame"* — i.e. vgmstream already knows EAL3 **V1b** frames from "SNS" files, and `ea_eaac.c:340` has a **custom streamfile that removes EA block headers** so the EAL3 parser only sees raw data. Our format matches that concept (see below).
+
+## Why stock vgmstream-cli failed
+It parsed the file from offset 0. Bytes 0–1 of a `.sns` file are `00 00`, so the first 8 bits
+(version/sample-rate/channel/mode indices, all zero) trip the **"empty frame" check** in
+`ealayer3_parse_frame_common` (line ~433) → decode aborts. The zero bytes are **not audio** —
+they are the first block header (below).
+
+## The Sims 4 `.sns` container format (VERIFIED)
+A `.sns` resource is a **chain of blocks**:
+
+```
+offset 0:
+  [uint32 BE: block size INCLUDING this 8-byte header]
+  [uint32 BE: samples field]
+  [EALayer3 V1b frames ...]
+  [uint32 BE: next block size] ... repeats ...
+  [footer: not part of the chain]
+```
+
+Verification (`tools/sns_blocks.py info`, run Dec 17 2026):
+- `ClientFullBuild1_01EEF63A_00001.bin` (3,467,840 B): **7702 blocks, 100% valid**, chain covers
+  3,466,640 B (99.97%), **1200-byte footer**. Samples-field histogram: `1152`×7700, `47`×1, `2304`×1.
+- `..._00000.bin` (31,859,456 B): **7624 blocks, 100% valid**, 99.96% coverage, **12,374-byte footer**.
+  Histogram: `1152`×7623, `47`×1.
+- Every block's data (at header+8) starts with a valid V1b `pcm_flag` byte (`0x00` or `0xEE`).
+- The samples field is `1152` (= MPEG1 Layer-3 samples per frame) for essentially all blocks;
+  the **first block always has 47** (its only PCM sub-frame holds exactly 47 samples — see below).
+  Two blocks had 2304/2576. Exact semantics TBD; likely per-block decoded-sample count or
+  PCM-block size. Not needed for decoding (vgmstream derives timing from frames).
+
+### EALayer3 V1b frame layout (from vgmstream source, confirmed empirically)
+```
+ 8b  pcm_flag: 0x00 = EA frame | 0xEE = PCM/silence block
+ --- common header (always present in V1b) ---
+ 2b  version_index   (0=MPEG2.5, 1=reserved, 2=MPEG2, 3=MPEG1)
+ 2b  sample_rate_index (MPEG1: 0=44100, 1=48000, 2=32000)
+ 2b  channel_mode    (0/1/2=stereo, 3=mono)
+ 2b  mode_extension
+ 1b  granule_index
+ [if MPEG1 && granule==1: 4b scfsi per channel]
+ per channel: 12b main_data_size | 32b others_1 | 15b (MPEG1) / 19b (MPEG2) others_2
+ --- data ---
+ sum(main_data_size) bits + padding so (header+data) ends on a byte boundary
+ [if pcm_flag==0xEE: 16b offset_samples | 16b pcm_samples | 32b unknown
+                     | pcm_samples × channels × 2 bytes INLINE 16-bit PCM]
+```
+- Bit order is **MSB-first** per byte. Frame sizes are variable (MP3-like).
+- vgmstream: `samples_per_frame = mpeg1 ? 1152 : 576`; first frame adds decoder delay
+  `529 + 576` samples to discard (`mpeg_custom_parse_frame_ealayer3`, line ~146).
+- Example (file `_00001`, block 0 @ offset 8): frame 0 = 454 B, MPEG1/44100 Hz/stereo,
+  `mds=[2295, 1195]`; frame 1 = `0xEE` PCM frame, 47 inline samples (= the block's samples field!).
+- The "empty frame" rejection only affects the block-header bytes; **no EAL3 code change is
+  needed if block headers are removed first**.
+
+### Footer
+Last ~1.2 KB–12 KB of each file is outside the block chain (structured zeros + `ff ff` markers,
+e.g. at file `_00001` offset 913 there is a `00 00 00 2f 00 00 00 00 00 00 ff ff ...` pattern —
+note most `00 00 00 2f` occurrences in the file are coincidental, only 8 total). Likely loop/index
+metadata. TODO: examine — may hold loop points for radio tracks.
+
+## `.snr` (voice/SFX) — different format, deferred
+Starts `05 00 7d 00 ...`; community decoder needed a 12-byte offset and reported "EAL3 ver 5".
+Not the block-chain format. User goal is music; revisit later if wanted.
+
+## Decode plan (updated)
+Two viable routes; both end at vgmstream's working EAL3 V1b decoder (mpg123 backend):
+1. **Preprocessor + tiny patch (fastest):** `tools/sns_blocks.py stripdir` removes block headers →
+   raw EAL3 V1b streams → need a way to make vgmstream-cli accept raw V1b (check for an existing
+   headerless-EAL3 hook, or add a ~20-line meta/probe for raw V1b).
+2. **Full vgmstream meta format (cleanest):** new meta handler that detects the Sims 4 block chain
+   and reuses the existing "custom streamfile removing block headers" mechanism from `ea_eaac.c`
+   (already built for V2P/SNS-SPS), selecting `MPEG_EAL31b`.
+- Then: decode → WAV → `ffmpeg` → MP3 (user's requested output).
+
+## Files / tools added this session
+- `tools/sns_blocks.py` — verified block-chain walker, verifier, and header stripper
+  (`info` / `strip` / `stripdir` subcommands).
+- `$TMP_DIR/eal3_probe.py` — experimental EAL3 V1b frame parser used to crack the format.
+- `$TMP_DIR/vgmstream-src/` — vgmstream source (built `cli/vgmstream-cli`); relevant file:
+  `src/coding/mpeg_custom_utils_ealayer3.c` (V1b parser at line 304, empty-frame check at 433,
+  block-strip concept at 174–180), `src/meta/ea_eaac.c` (EA block handling, line 547:
+  `block_size = read_u32be(...) & 0x00FFFFFF` — note EA masks the top byte as flags; our blocks
+  have top byte 0, so layouts are compatible).
+
+## Open questions
+- 19 music files vs 44 tracklist tracks: files are large multi-block chains; radio tracks may be
+  packed/stitched from segments, or live in packages we don't have. Resolve after first decode
+  (listen + compare against `MusicData_tracklist.xml`).
+- Samples-field semantics (47 / 1152 / 2304 / 2576) and footer contents (loop points?).
+- Whether 16-layer "soundtrack" files (per community guides) are among the 19 files — decoded
+  output channel count will tell.
+
+---
+
+# Session 3 findings (Dec 17–18 2026): vgmstream patch works; multi-layer files cracked
+
+## vgmstream patch (COMPLETE, builds + decodes)
+- New meta `src/meta/sims4_sns.c` (`init_vgmstream_sims4_sns`, `meta_SIMS4_SNS`): validates the
+  block chain (flag byte 0x00/0x80 in the TOP byte, size = low 24 bits — same as EA's
+  `ea_eaac_streamfile.h`), reads channels/SR from the first frame's V1b common header,
+  `num_samples` = Σ samples-fields, then deblocks via
+  `setup_eaac_audio_streamfile(sf, 0, 0x05, 1, 0, 0, 0, data_end)` +
+  `init_mpeg_custom(..., MPEG_EAL31b, ...)`; `data_end` = offset of the 0x80 end block so its
+  metadata is never read as audio.
+- Registered in `vgmstream_init.c` low-priority section; enum after `meta_SYGN`;
+  description added to `meta_info_list` in `formats.c` (otherwise CLI prints the
+  "THEY SHOULD HAVE SENT A POET" fallback placeholder).
+- Makefile: Linux `VGM_MPEG=1` block patched to use locally extracted libmpg123-dev headers
+  (`$TMP_DIR/mpg123-dev/`, headers 1.33.3 + `lib/libmpg123.so` → system runtime).
+  Build: `make VGM_MPEG=1 vgmstream-cli` from top level (653 files, links libmpg123).
+  NOTE: `make -C src clean` silently fails (RMF undefined in sub-make) — delete `*.o` manually.
+- Patch saved: `tools/vgmstream-sims4-sns.patch` + `tools/sims4_sns.c.bak` (source tree is in
+  /tmp and can vanish).
+
+## Correction to session 2: the "footer" is the 0x80 END BLOCK
+`sns_blocks.py` read the whole first u32 as size, so the 0x80-flagged end block looked like an
+invalid size → "footer outside the chain". With flag(8b)+size(24b) parsing (as in the C meta and
+`sns_demux.py`), the end block sits **exactly at EOF** in every file (e.g. 12,374 B in
+`1_00000`; its samples field = 0xAF3 = 2803). Payload is high-entropy (likely encrypted/obfuscated
+loop metadata) — no readable strings.
+
+## The 4 silent files = 8-layer stereo soundtrack files (SOLVED)
+First batch decode: 15/19 files decoded as real music; 4 files (`1_00000`, `1_00004`, `1_00006`,
+`2_00007` — the 25–32 MB ones) decoded as **digital silence** (−91 dB) at ~1276 kbps.
+- Cause: these blocks hold **16 EAL3 frames = 8 granule pairs**: `8×(flag 0x00, gran0)` followed
+  by `8×(gran1)` — **8 stereo layers stored granule-first**. vgmstream's EAL3 decoder is hard
+  limited to 2 granules/2 channels (`EALAYER3_MAX_GRANULES 2`), pairs frames 0+1 (both gran0) →
+  "frames don't match" → silence. Verified: all 4 files parse to EOF, every 16-frame group has
+  gran pattern `[0]×8+[1]×8`, run lengths all exactly 8. Block 0 = `8×(0x00,g0) + 8×(0xEE,g1,
+  pcm=47)`; later blocks `8×(0x00,g0) + 8×(0x00,g1)`.
+- Community confirmation (simscommunity.info, 2016): *"Each The Sims 4 Soundtrack file has 16
+  layers (8 if you make them Stereo). First Layers contain only 1-2 instruments and they build up
+  as you progress through Layers"* — these are **Build Mode/CAS/Map View dynamic soundtrack
+  stems**, not radio songs. Their "final version" = mix of the last layers.
+- Layer content analysis (1_00000): RMS rises monotonically l0→l7 (1327→4882); waveform
+  correlations highest between adjacent pairs (l4/l5 = 0.86, l6/l7 = 0.84, l0/l1 = 0.71 L /
+  0.84 R, l2/l3 = 0.43) and ≈0 between distant layers; envelope correlations moderate
+  everywhere (same piece/tempo). Layer-sum vs ΣRMS² ratio = 1.57 → partially coherent stems
+  (not cumulative mixes, not independent songs). Raw int16 sum clips → fullmix needs normalization.
+- Solution: **`tools/sns_demux.py`** — re-wraps each layer as a standalone `.sns`
+  (blocks of 2 frames: `frame[L]`+`frame[L+8]`, original samples fields, original end block),
+  which the patched vgmstream decodes as-is. No vgmstream change needed for layers.
+  Parser gotcha (cost hours): frame padding must align from the **absolute bit position after the
+  per-channel header** (vgmstream `base_size_b` semantics); capturing it before the header loop
+  misaligns every frame.
+
+## Outputs (this session)
+- `decoded/wav/` + `decoded/mp3/`:
+  - 15 single-layer tracks: `ClientFullBuild{1,2}_01EEF63A_000xx.{wav,mp3}` (320 kbps).
+  - 32 layer stems: `..._000xx_layer0..7.{wav,mp3}` for the 4 multi-layer files.
+  - 4 full mixes: `..._000xx_fullmix.{wav,mp3}` = normalized sum of 8 layers (peak −0.45 dBFS).
+  - The 4 previous silent decodes were superseded (deleted).
+- Quality pass: all tracks mean_volume −11.8…−22.6 dB, no clipping, real stereo dynamics.
+
+## Remaining open questions
+- Tracklist mapping: 15 radio songs + 4 soundtrack pieces ≠ 44 tracklist entries. Tracklist uses
+  keys (`stereo_electro_...`), not resource IDs; mapping needs another package resource or
+  listening. Community note: `ClientFullBuild0.package` (SP/GP folders) holds ~450+ more
+  0x01EEF63A files — user may not have it; DLC EP/GP packages also carry music.
+- End-block payload: encrypted loop/index metadata (unresolved, not needed for playback).
+- `.snr` voice format (27k+28k files, ~1.4 GB): different header (`05 00 7d 00`), deferred.
+- Optional polish: upstream the `sims4_sns` meta to vgmstream (patch saved in tools/).
