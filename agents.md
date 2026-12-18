@@ -487,6 +487,29 @@ Gotchas hit: `dirname(__DIR__)` from public_html/<sub>/ is public_html, not home
 — needed `dirname(dirname(__DIR__))`; overlay click must resume the already
 fetched track, not fetch a new one.
 `radio_tool.php add <file>` extends the library without redeploying.
+
+### Session 7c: original filenames + md5 tokens (same day)
+User pushed back on the rename-to-token approach: future uploads would produce a
+mix of hashed and unhashed files on disk, and they wanted the hash→filename
+resolution to live purely inside PHP with nothing exposed. Final design (simpler
+than 7b, user's call — md5 without salt):
+1. Files keep their **original names** in `~/radio_audio/` (still outside the
+   web root — names embed non-guessable DBPF hex keys anyway). Adding a track =
+   one file copy; zero bookkeeping.
+2. Public token = `md5(filename)` (32 hex). `index.php` re-scans the directory
+   per request and builds the token→name map **in memory only** — no
+   library.json, no salt file, no mapping anywhere on disk or on the wire.
+3. One-shot migration renamed the 188 token-named files back to originals via
+   the old library.json, then deleted the map. `radio_tool.php` simplified to
+   move-only commands: setup / add / list / remove (remove parks files in
+   `~/radio_removed/`).
+Trade-off noted to user: unsalted md5 is enumerable by anyone who can guess an
+exact filename; acceptable here (hex keys + no public playlist), salt upgrade is
+a one-liner in `scan_lib()` if ever wanted.
+Verified: PHP lint clean; `?a=next` returns 32-hex tokens; local md5 of every
+filename matches the server's `list` output and the API token; stream 200 +
+206 exact ranges; old 16-hex tokens and bad tokens → 400; library.json → 404;
+add→stream→remove loop proven with a test file (auto-detected, 189→188).
 - Root volume back to ~9 GB free. **The LAN Windows machine is no longer needed** —
   everything extracted is local; SMB would only be required for future work on
   `.snr` voices / SCHl audio or re-extraction from packages not yet mirrored.

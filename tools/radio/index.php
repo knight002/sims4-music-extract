@@ -3,19 +3,22 @@
 // SIMS RADIO — single-file web player (page + playlist API + streamed audio).
 //
 // Anti-bulk-download design:
-//   * MP3s live OUTSIDE the web root (../radio_audio/<token>.mp3) — no direct
-//     static URL exists; files are renamed to random 64-bit tokens.
+//   * MP3s live OUTSIDE the web root (~/radio_audio/<original name>.mp3) with
+//     their original filenames — adding tracks is just a file copy, no
+//     bookkeeping. No static URL to them exists.
+//   * The public side only ever sees md5(filename) tokens. The hash ->
+//     filename resolution happens in PHP memory per request; nothing maps
+//     tokens to names on the wire or on disk (no map file, no secret salt).
 //   * The playlist is never embedded in the page. The player asks the server
 //     for ONE track at a time (server-side per-session shuffle, PHP sessions).
 //   * Per-IP hourly rate limits on playlist + stream endpoints.
-//   * stream.php-equivalent (a=stream) serves bytes with HTTP Range support.
+//   * The stream endpoint serves bytes with HTTP Range support (200/206).
 //
 // PHP 5.4+ compatible. No dependencies.
 // ---------------------------------------------------------------------------
 session_start();
 
 define('LIB_DIR',  dirname(dirname(__DIR__)) . '/radio_audio');   // ~/radio_audio (outside web root)
-define('LIB_JSON', LIB_DIR . '/library.json');
 define('RL_DIR',   dirname(dirname(__DIR__)) . '/radio_rl');
 define('LIMIT_NEXT',   240);   // playlist requests / hour / ip
 define('LIMIT_STREAM', 400);   // track streams   / hour / ip
@@ -31,10 +34,14 @@ function json_out($arr, $code = 200) {
     exit;
 }
 
-function load_lib() {
-    $j = @file_get_contents(LIB_JSON);
-    $lib = $j ? json_decode($j, true) : null;
-    return is_array($lib) ? $lib : array();
+// md5(filename) => original filename, recomputed per request (no stored map)
+function scan_lib() {
+    $map = array();
+    foreach ((array)glob(LIB_DIR . '/*.mp3') as $p) {
+        $name = basename($p);
+        $map[md5($name)] = $name;
+    }
+    return $map;
 }
 
 function pretty_name($orig) {
@@ -61,18 +68,20 @@ function rate_ok($kind, $limit) {
     return true;
 }
 
-function shuffle_order($lib) {
-    $keys = array_keys($lib);
-    shuffle($keys);
-    $_SESSION['order'] = $keys;
+function shuffle_order($names) {
+    $order = $names;
+    shuffle($order);
+    $_SESSION['order'] = $order;
     $_SESSION['pos'] = 0;
 }
 
 function serve_stream($token) {
-    if (!preg_match('/^[0-9a-f]{16}$/', $token)) json_out(array('error' => 'bad token'), 400);
-    $path = LIB_DIR . '/' . $token . '.mp3';
-    if (!is_file($path)) json_out(array('error' => 'not found'), 404);
+    if (!preg_match('/^[0-9a-f]{32}$/', $token)) json_out(array('error' => 'bad token'), 400);
     if (!rate_ok('stream', LIMIT_STREAM)) json_out(array('error' => 'rate limit'), 429);
+    $map = scan_lib();
+    if (!isset($map[$token])) json_out(array('error' => 'not found'), 404);
+    $path = LIB_DIR . '/' . $map[$token];   // filename came from our own scan
+    if (!is_file($path)) json_out(array('error' => 'not found'), 404);
 
     $size = filesize($path);
     $start = 0; $end = $size - 1; $partial = false;
@@ -118,18 +127,24 @@ if ($action === 'stream') {
 
 if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
     if (!rate_ok('next', LIMIT_NEXT)) json_out(array('error' => 'rate limit'), 429);
-    $lib = load_lib();
-    if (!$lib) json_out(array('error' => 'library empty'));
+    $map = scan_lib();
+    if (!$map) json_out(array('error' => 'library empty'));
+    $names = array_values($map);
+    sort($names);
     if ($action === 'reshuffle') {
-        shuffle_order($lib);
+        shuffle_order($names);
         json_out(array('ok' => 1));
     }
-    if (!isset($_SESSION['order']) || count($_SESSION['order']) !== count($lib)) shuffle_order($lib);
-    if ($_SESSION['pos'] >= count($_SESSION['order'])) shuffle_order($lib);
-    $token = $_SESSION['order'][$_SESSION['pos'] % count($_SESSION['order'])];
+    // reshuffle if the library changed or this is a stale (pre-migration) session
+    if (!isset($_SESSION['order']) || count($_SESSION['order']) !== count($names)
+        || !preg_match('/\.mp3$/i', $_SESSION['order'][0])) {
+        shuffle_order($names);
+    }
+    if ($_SESSION['pos'] >= count($_SESSION['order'])) shuffle_order($names);
+    $name = $_SESSION['order'][$_SESSION['pos'] % count($_SESSION['order'])];
     if ($action === 'next') $_SESSION['pos']++;
-    list($title, $kind) = pretty_name($lib[$token]);
-    json_out(array('token' => $token, 'title' => $title, 'kind' => $kind));
+    list($title, $kind) = pretty_name($name);
+    json_out(array('token' => md5($name), 'title' => $title, 'kind' => $kind));
 }
 
 // ------------------------------------------------------------------- page --
