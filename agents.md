@@ -413,3 +413,20 @@ The complete Sims 4 install lives on a Windows machine on the LAN
 - User deleted local `ClientFullBuild1/2.package` from the external drive (redundant
   with SMB copies; drive free space 1.8 GB → 7.3 GB). Extracted music `.bin`s kept.
 - Root volume after run: ~4.8 GB free (97% full) — the 2.7 GB MP3 library lives there.
+
+### Session 6 wrap-up (user cleanup decisions)
+- **Buggy resource verdict**: `ClientDeltaBuild3_01EEF63A_00016` re-extracted fresh from
+  SMB — read is byte-complete, but the block chain covers only 49.95% of the resource
+  (2893 valid blocks, then ~1.5 MB of zeros; a healthy sibling covers 99.96% + 1.5 KB
+  footer). The resource is **truncated inside the game package**; extraction is faithful
+  and vgmstream correctly rejects it (no end block). Left as-is per user; forcing a
+  decode would yield only ~76 s of a ~150 s piece.
+- **All WAVs deleted** (`decoded/wav/` 41 files + `decoded/dup_layers/` incl. the 10
+  duplicate stem MP3s — duplicate content is identical to kept layers, nothing lost).
+- **MP3 library relocated**: all 372 MP3s + `MANIFEST.csv` (filtered to mp3-only rows)
+  moved to `$SIMS4_DIR` (the external drive's sims folder; 2.7 GB, drive now 4.8 GB free).
+  Repo `decoded/` removed. Raw sources for the original 19 tracks remain in
+  `$SIMS4_DIR/extracted_music/`.
+- Root volume back to ~9 GB free. **The LAN Windows machine is no longer needed** —
+  everything extracted is local; SMB would only be required for future work on
+  `.snr` voices / SCHl audio or re-extraction from packages not yet mirrored.
