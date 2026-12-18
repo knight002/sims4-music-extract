@@ -73,10 +73,10 @@ $json  = json_encode($playlist);
   h1 canvas { display:inline-block; }
   .sub { color:var(--dim); font-size:13px; margin-top:6px; }
 
-  .stage { height:250px; margin:10px auto 6px; display:flex; align-items:center; justify-content:center; position:relative; }
+  .stage { height:340px; margin:10px auto 6px; display:flex; align-items:center; justify-content:center; position:relative; }
   #hero { position:relative; z-index:1; }
   .glow-ring {
-    position:absolute; width:210px; height:210px; border-radius:50%;
+    position:absolute; width:260px; height:260px; border-radius:50%;
     background:radial-gradient(circle, rgba(61,220,132,.18) 0%, transparent 65%);
     opacity:0; transition:opacity .6s;
   }
@@ -130,7 +130,7 @@ $json  = json_encode($playlist);
 
   <div class="stage">
     <div class="glow-ring"></div>
-    <canvas id="hero" width="130" height="250"></canvas>
+    <canvas id="hero" width="216" height="340"></canvas>
   </div>
 
   <div class="now">
@@ -156,7 +156,7 @@ $json  = json_encode($playlist);
 </div>
 
 <div id="overlay" class="hidden">
-  <canvas id="ovgem" width="80" height="160"></canvas>
+  <canvas id="ovgem" width="150" height="250"></canvas>
   <div class="big">Tune in</div>
   <div class="sub" style="color:#8fa1bb">click anywhere to start the radio</div>
 </div>
@@ -286,12 +286,12 @@ $json  = json_encode($playlist);
   function stepParticles(dt) {
     var W = innerWidth, H = innerHeight;
     for (var i = 0; i < P.length; i++) {
-      var p = P[i], r = p.w / 2;
+      var p = P[i], rx = p.w / 2, ry = p.w * 1.05;   // gems are 2.1x taller than wide
       p.x += p.vx * dt; p.y += p.vy * dt; p.spin += p.spinV * dt;
-      if (p.x < r)     { p.x = r;     p.vx =  Math.abs(p.vx); }
-      if (p.x > W - r) { p.x = W - r; p.vx = -Math.abs(p.vx); }
-      if (p.y < r)     { p.y = r;     p.vy =  Math.abs(p.vy); }
-      if (p.y > H - r) { p.y = H - r; p.vy = -Math.abs(p.vy); }
+      if (p.x < rx)     { p.x = rx;     p.vx =  Math.abs(p.vx); }
+      if (p.x > W - rx) { p.x = W - rx; p.vx = -Math.abs(p.vx); }
+      if (p.y < ry)     { p.y = ry;     p.vy =  Math.abs(p.vy); }
+      if (p.y > H - ry) { p.y = H - ry; p.vy = -Math.abs(p.vy); }
       if (Math.random() < 0.002) {                     // tiny jitter keeps paths organic
         var a = Math.atan2(p.vy, p.vx) + (Math.random() - 0.5) * 0.6, s = Math.hypot(p.vx, p.vy);
         p.vx = Math.cos(a) * s; p.vy = Math.sin(a) * s;
@@ -319,10 +319,10 @@ $json  = json_encode($playlist);
   var heroSpin = 0, ovSpin = 1.2, tSpin = 0.4, playing = false;
 
   function drawGems(t) {
-    hctx.clearRect(0, 0, 130, 250);
-    GEM.draw(hctx, 65, 125 + Math.sin(t * 1.3) * 7, 108, 232, heroSpin, 0.26, 1, true);
-    octx.clearRect(0, 0, 80, 160);
-    GEM.draw(octx, 40, 80, 62, 138, ovSpin, 0.24, 1, true);
+    hctx.clearRect(0, 0, 216, 340);
+    GEM.draw(hctx, 108, 170 + Math.sin(t * 1.3) * 7, 104, 224, heroSpin, 0.26, 1, true);
+    octx.clearRect(0, 0, 150, 250);
+    GEM.draw(octx, 75, 125, 62, 138, ovSpin, 0.24, 1, true);
     t1c.clearRect(0, 0, 22, 46);
     GEM.draw(t1c, 11, 23, 17, 40, tSpin, 0.2, 0.95, false);
     t2c.clearRect(0, 0, 22, 46);
