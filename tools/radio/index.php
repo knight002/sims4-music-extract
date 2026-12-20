@@ -9,14 +9,15 @@
 //   * The public side only ever sees md5(filename) tokens. The hash ->
 //     filename resolution happens in PHP memory per request; nothing maps
 //     tokens to names on the wire or on disk (no map file, no secret salt).
-//   * The playlist is never embedded in the page. The player asks the server
-//     for ONE track at a time (server-side per-session shuffle, PHP sessions).
+//   * The playlist is never embedded in the page and the server keeps NO
+//     per-visitor state: the browser holds the play order (sequential or
+//     shuffled) in memory and asks for one track's metadata at a time
+//     (?a=count, ?a=track&i=N), so nothing is ever shared between visitors.
 //   * Per-IP hourly rate limits on playlist + stream endpoints.
 //   * The stream endpoint serves bytes with HTTP Range support (200/206).
 //
 // PHP 5.4+ compatible. No dependencies.
 // ---------------------------------------------------------------------------
-session_start();
 
 define('LIB_DIR',  dirname(dirname(__DIR__)) . '/radio_audio');   // ~/radio_audio (outside web root)
 define('RL_DIR',   dirname(dirname(__DIR__)) . '/radio_rl');
@@ -68,11 +69,10 @@ function rate_ok($kind, $limit) {
     return true;
 }
 
-function shuffle_order($names) {
-    $order = $names;
-    shuffle($order);
-    $_SESSION['order'] = $order;
-    $_SESSION['pos'] = 0;
+// piece key = filename without the _layerN / _fullmix suffix (groups siblings)
+function piece_key($name) {
+    $b = preg_replace('/\.mp3$/i', '', $name);
+    return preg_replace('/_(layer\d+|fullmix)$/i', '', $b);
 }
 
 function serve_stream($token) {
@@ -125,26 +125,39 @@ if ($action === 'stream') {
     serve_stream(isset($_GET['t']) ? $_GET['t'] : '');
 }
 
-if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
+if ($action === 'count') {
     if (!rate_ok('next', LIMIT_NEXT)) json_out(array('error' => 'rate limit'), 429);
     $map = scan_lib();
-    if (!$map) json_out(array('error' => 'library empty'));
+    json_out(array('count' => count($map)));
+}
+
+if ($action === 'track') {
+    if (!rate_ok('next', LIMIT_NEXT)) json_out(array('error' => 'rate limit'), 429);
+    $map = scan_lib();
     $names = array_values($map);
     sort($names);
-    if ($action === 'reshuffle') {
-        shuffle_order($names);
-        json_out(array('ok' => 1));
+    if (!$names) json_out(array('error' => 'library empty'));
+    $i = isset($_GET['i']) ? (int)$_GET['i'] : -1;
+    if ($i < 0 || $i >= count($names)) json_out(array('error' => 'bad index'), 400);
+    $name  = $names[$i];
+    $layer = null;
+    if (preg_match('/_layer(\d+)\.mp3$/i', $name, $m)) $layer = (int)$m[1];
+    $siblings = array();
+    if ($layer !== null) {
+        // all other layers of the same piece: layer number => token
+        $pk = preg_quote(piece_key($name), '/');
+        $lmap = array();
+        foreach ($names as $other) {
+            if ($other !== $name && preg_match('/^' . $pk . '_layer(\d+)\.mp3$/i', $other, $m2)) {
+                $lmap[(int)$m2[1]] = md5($other);
+            }
+        }
+        ksort($lmap);
+        foreach ($lmap as $ln => $tk) $siblings[] = array('layer' => $ln, 'token' => $tk);
     }
-    // reshuffle if the library changed or this is a stale (pre-migration) session
-    if (!isset($_SESSION['order']) || count($_SESSION['order']) !== count($names)
-        || !preg_match('/\.mp3$/i', $_SESSION['order'][0])) {
-        shuffle_order($names);
-    }
-    if ($_SESSION['pos'] >= count($_SESSION['order'])) shuffle_order($names);
-    $name = $_SESSION['order'][$_SESSION['pos'] % count($_SESSION['order'])];
-    if ($action === 'next') $_SESSION['pos']++;
     list($title, $kind) = pretty_name($name);
-    json_out(array('token' => md5($name), 'title' => $title, 'kind' => $kind));
+    json_out(array('index' => $i, 'token' => md5($name), 'title' => $title, 'kind' => $kind,
+                   'layer' => $layer, 'siblings' => $siblings));
 }
 
 // ------------------------------------------------------------------- page --
@@ -193,11 +206,21 @@ if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
   .now { min-height:52px; }
   .title { font-size:19px; font-weight:700; }
   .badge {
-    display:inline-block; margin-top:8px; padding:3px 10px; border-radius:20px;
+    display:inline-block; padding:3px 10px; border-radius:20px;
     font-size:10.5px; letter-spacing:1.5px; font-weight:700;
     background:#1d3327; color:var(--acc); border:1px solid #2c5140;
   }
   .badge.fm { background:#3a2f1d; color:var(--acc2); border-color:#5c4a2c; }
+  .badgerow { display:flex; align-items:center; justify-content:center; gap:8px; margin-top:8px; min-height:28px; }
+  .layerctl {
+    display:inline-flex; align-items:center; gap:2px;
+    background:#1d3327; border:1px solid #2c5140; border-radius:20px; padding:1px 4px;
+  }
+  .layerctl .lbtn { width:24px; height:24px; font-size:11px; color:var(--acc); }
+  .layerctl .lbtn:hover:not(:disabled) { background:#2c5140; }
+  .layerctl .lbtn:disabled { opacity:.3; cursor:default; }
+  .llbl { font-size:10.5px; letter-spacing:1.5px; font-weight:700; color:var(--acc); min-width:76px; text-align:center; }
+  #shuffle.on { color:var(--acc); background:#16281e; box-shadow:inset 0 0 0 1px #2c5140, 0 0 12px rgba(61,220,132,.25); }
   .next { color:var(--dim); font-size:12px; margin-top:14px; min-height:16px; }
 
   .seek { width:100%; margin-top:18px; }
@@ -233,7 +256,7 @@ if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
 
 <div class="card" id="card">
   <h1><canvas id="tit1" width="22" height="46"></canvas>SIMS<span>RADIO</span><canvas id="tit2" width="22" height="46"></canvas></h1>
-  <div class="sub">The Sims 4 soundtrack &middot; shuffled forever</div>
+  <div class="sub">The Sims 4 soundtrack &middot; endless radio</div>
 
   <div class="stage">
     <div class="glow-ring"></div>
@@ -242,7 +265,14 @@ if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
 
   <div class="now">
     <div class="title" id="title">connecting&hellip;</div>
-    <div><span class="badge hidden" id="badge"></span></div>
+    <div class="badgerow">
+      <span class="badge hidden" id="badge"></span>
+      <span class="layerctl hidden" id="layerctl">
+        <button class="lbtn" id="ldown" title="Layer down ([)">&#9662;</button>
+        <span class="llbl" id="llbl"></span>
+        <button class="lbtn" id="lup" title="Layer up (])">&#9652;</button>
+      </span>
+    </div>
   </div>
   <div class="next" id="next"></div>
 
@@ -255,11 +285,11 @@ if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
     <button id="prev" title="Previous (backspace)">&#9198;</button>
     <button class="main" id="play" title="Play/Pause (space)">&#9654;</button>
     <button id="nextbtn" title="Next (N)">&#9197;</button>
-    <button id="shuffle" title="Reshuffle">&#128256;</button>
+    <button id="shuffle" title="Shuffle">&#128256;</button>
   </div>
 
   <div class="vol">&#128266;<input type="range" id="vol" min="0" max="100" value="80"></div>
-  <div class="foot">random order &middot; endless &middot; streamed one track at a time</div>
+  <div class="foot">shuffle on/off &middot; seamless layer switching &middot; endless</div>
 </div>
 
 <div id="overlay" class="hidden">
@@ -269,6 +299,7 @@ if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
 </div>
 
 <audio id="audio" preload="auto"></audio>
+<audio id="alt" preload="auto"></audio>
 
 <script>
 (function () {
@@ -446,20 +477,28 @@ if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
   if (reduced) { drawParticles(); drawGems(0); }
   else requestAnimationFrame(loop);
 
-  /* ================= radio logic (server-fed playlist) ================= */
+  /* ================= radio logic (stateless API, in-browser ordering) ==== */
   var audio   = document.getElementById('audio'),
+      alt     = document.getElementById('alt'),
       overlay = document.getElementById('overlay'),
       card    = document.getElementById('card'),
       elTitle = document.getElementById('title'),
       elBadge = document.getElementById('badge'),
+      elCtl   = document.getElementById('layerctl'),
+      elLbl   = document.getElementById('llbl'),
+      btnDown = document.getElementById('ldown'),
+      btnUp   = document.getElementById('lup'),
       elNext  = document.getElementById('next'),
       elSeek  = document.getElementById('seek'),
       elCur   = document.getElementById('cur'),
       elDur   = document.getElementById('dur'),
-      btnPlay = document.getElementById('play');
+      btnPlay = document.getElementById('play'),
+      btnShuf = document.getElementById('shuffle');
 
-  var current = null, queue = [], history = [], started = false,
-      inFlight = false, errors = 0, seeking = false, retryTimer = null;
+  var COUNT = 0, seq = [], order = [], pos = 0, mode = 'shuffle',
+      cur = null, curLayer = null, curEl = audio, pendEl = null, layerGen = 0,
+      hist = [], started = false, errors = 0, seeking = false, retryTimer = null,
+      info = {}, blobs = {}, blobWait = {};
 
   function api(params, cb, failcb) {
     fetch('index.php?' + params, { credentials: 'same-origin' })
@@ -467,6 +506,7 @@ if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
       .then(cb)
       .catch(function () { if (failcb) failcb(); });
   }
+  function streamURL(tok) { return 'index.php?a=stream&t=' + tok; }
 
   function fmt(s) {
     if (!isFinite(s)) return '0:00';
@@ -474,28 +514,89 @@ if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
     return Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2);
   }
   function save() {
-    try { localStorage.setItem('simsradio', JSON.stringify({v: audio.volume, m: audio.muted})); } catch (e) {}
+    try { localStorage.setItem('simsradio', JSON.stringify({v: curEl.volume, m: curEl.muted})); } catch (e) {}
   }
   function loadPrefs() {
     try {
       var s = JSON.parse(localStorage.getItem('simsradio') || '{}');
-      if (typeof s.v === 'number') { audio.volume = s.v; document.getElementById('vol').value = Math.round(s.v * 100); }
-      if (s.m) audio.muted = true;
+      if (typeof s.v === 'number') { curEl.volume = s.v; document.getElementById('vol').value = Math.round(s.v * 100); }
+      if (s.m) curEl.muted = true;
+      var m = localStorage.getItem('simsradiomode');
+      if (m === 'seq' || m === 'shuffle') mode = m;
     } catch (e) {}
   }
 
-  function showTrack(e) {
-    elTitle.textContent = e.title;
-    if (e.kind) {
-      elBadge.textContent = e.kind;
-      elBadge.className = 'badge' + (e.kind === 'FULL MIX' ? ' fm' : '');
-      elBadge.classList.remove('hidden');
+  // ---- track metadata: one index at a time, cached for the session ----
+  function getinfo(i, cb, silent) {
+    if (info[i]) { cb(info[i]); return; }
+    api('a=track&i=' + i, function (res) {
+      if (res.error) { if (!silent) showErr(res.error); return; }
+      info[i] = res;
+      cb(res);
+    }, function () { if (!silent) showErr('network error'); });
+  }
+
+  // ---- ordering: lives ONLY in this browser's memory (no server state) --
+  function shuffleArr(a) {
+    for (var i = a.length - 1; i > 0; i--) {
+      var j = Math.floor(Math.random() * (i + 1)), t = a[i]; a[i] = a[j]; a[j] = t;
+    }
+    return a;
+  }
+  function buildSeq() { seq = []; for (var i = 0; i < COUNT; i++) seq.push(i); }
+  function rebuildOrder() {
+    order = (mode === 'shuffle') ? shuffleArr(seq.slice()) : seq.slice();
+    pos = (cur && order.indexOf(cur.index) >= 0) ? order.indexOf(cur.index) : 0;
+  }
+  function applyModeUI() {
+    if (mode === 'shuffle') {
+      btnShuf.classList.add('on');
+      btnShuf.title = 'Shuffle ON \u2014 random list (click for one-by-one)';
     } else {
-      elBadge.classList.add('hidden');
+      btnShuf.classList.remove('on');
+      btnShuf.title = 'Shuffle OFF \u2014 one by one (click for random)';
     }
   }
+
+  function showTrack(inf) {
+    curLayer = inf.layer;
+    elTitle.textContent = inf.title;
+    if (inf.layer != null && inf.siblings && inf.siblings.length) {
+      elBadge.classList.add('hidden');
+      elCtl.classList.remove('hidden');
+      updateLayerCtl();
+    } else {
+      elCtl.classList.add('hidden');
+      if (inf.kind) {
+        elBadge.textContent = inf.kind;
+        elBadge.className = 'badge' + (inf.kind === 'FULL MIX' ? ' fm' : '');
+        elBadge.classList.remove('hidden');
+      } else {
+        elBadge.classList.add('hidden');
+      }
+    }
+  }
+  function layerAt(inf, layer) {
+    for (var i = 0; i < inf.siblings.length; i++) if (inf.siblings[i].layer === layer) return i;
+    return -1;
+  }
+  function updateLayerCtl() {
+    if (!cur || curLayer == null) return;
+    elLbl.textContent = 'LAYER ' + curLayer;
+    var at = layerAt(cur, curLayer);
+    btnDown.disabled = at <= 0;
+    btnUp.disabled = at >= cur.siblings.length - 1;
+  }
   function updateNext() {
-    elNext.textContent = queue.length ? ('up next: ' + queue[0].title + (queue[0].kind ? ' (' + queue[0].kind.toLowerCase() + ')' : '')) : '';
+    if (!order.length) { elNext.textContent = ''; return; }
+    var ni = order[(pos + 1) % order.length];
+    if (info[ni]) {
+      var n = info[ni];
+      elNext.textContent = 'up next: ' + n.title + (n.kind ? ' (' + n.kind.toLowerCase() + ')' : '');
+    } else {
+      elNext.textContent = 'up next: \u2026';
+      getinfo(ni, function () { updateNext(); }, true);
+    }
   }
   function setPlayingUI(on) {
     playing = on;
@@ -503,107 +604,214 @@ if ($action === 'next' || $action === 'peek' || $action === 'reshuffle') {
     btnPlay.innerHTML = on ? '&#10073;&#10073;' : '&#9654;';
   }
 
-  function pump() {
-    if (inFlight || queue.length) return;
-    inFlight = true;
-    api('a=next', function (res) {
-      inFlight = false;
-      if (res.error) { showErr(res.error); return; }
-      queue.push(res);
-      if (!current) playEntry(queue.shift());
-      updateNext();
-    }, function () { inFlight = false; showErr('network error'); });
+  // ---- neighbour-layer preloading: fetch sibling layers as Blob URLs the
+  //      moment a piece starts, so a layer switch never waits on the network
+  function clearBlobs() {
+    for (var k in blobs) { try { URL.revokeObjectURL(blobs[k]); } catch (e) {} }
+    blobs = {};
+    blobWait = {};
+  }
+  function preloadBlob(tok, cb) {
+    if (blobs[tok]) { cb(blobs[tok]); return; }
+    if (!blobWait[tok]) {
+      blobWait[tok] = [];
+      fetch(streamURL(tok)).then(function (r) { return r.blob(); }).then(function (b) {
+        var u = URL.createObjectURL(b);
+        blobs[tok] = u;
+        var ws = blobWait[tok] || [];
+        blobWait[tok] = null;
+        for (var i = 0; i < ws.length; i++) ws[i](u);
+      })['catch'](function () { blobWait[tok] = null; });
+    }
+    if (cb) blobWait[tok].push(cb);
+  }
+  function preloadNeighbors(inf, layer) {
+    if (layer == null || !inf.siblings || !inf.siblings.length) return;
+    var at = layerAt(inf, layer), around = [at - 1, at + 1];
+    for (var k = 0; k < around.length; k++) {
+      var s = inf.siblings[around[k]];
+      if (s) preloadBlob(s.token, function () {});
+    }
   }
 
-  function playEntry(e) {
-    current = e;
-    audio.src = 'index.php?a=stream&t=' + e.token;
-    var pp = audio.play();
-    if (pp && pp['catch']) pp['catch'](function () {});
-    showTrack(e);
-    updateNext();
-    setPlayingUI(true);
+  // ---- queue playback ----
+  function freeEl() { return curEl === audio ? alt : audio; }
+
+  function playCurrent() {
+    getinfo(order[pos], function (inf) {
+      cur = inf;
+      if (pendEl) { pendEl.pause(); pendEl.removeAttribute('src'); pendEl = null; }
+      clearBlobs();
+      curEl.src = streamURL(inf.token);
+      var pp = curEl.play();
+      if (pp && pp['catch']) pp['catch'](function () { if (!started) overlay.classList.remove('hidden'); });
+      showTrack(inf);
+      updateNext();
+      setPlayingUI(true);
+      preloadNeighbors(inf, inf.layer);
+    });
   }
 
   function advance() {
-    if (current) history.push(current);
-    current = null;
-    if (queue.length) playEntry(queue.shift());
-    else pump();
-    pump();
+    if (cur) hist.push(cur.index);
+    pos++;
+    if (pos >= order.length) {
+      if (mode === 'shuffle') order = shuffleArr(seq.slice());   // fresh random deck
+      pos = 0;                                                   // seq: wrap, play them all
+    }
+    playCurrent();
   }
 
   function prevTrack() {
-    if (current && audio.currentTime > 3) { audio.currentTime = 0; return; }
-    if (history.length) { playEntry(history.pop()); return; }
-    if (queue.length) { history.push(current); playEntry(queue.shift()); }
+    if (cur && curEl.currentTime > 3) { curEl.currentTime = 0; return; }
+    if (hist.length) {
+      var at = order.indexOf(hist.pop());
+      pos = at >= 0 ? at : 0;
+      playCurrent();
+      return;
+    }
+    pos = pos - 1 < 0 ? order.length - 1 : pos - 1;
+    playCurrent();
+  }
+
+  // ---- seamless layer switch: load the target layer on the spare element
+  //      at exactly the current position; when it is really playing, swap.
+  function doLayerSwitch(target) {
+    if (pendEl) { pendEl.pause(); pendEl.removeAttribute('src'); pendEl = null; }
+    var myGen = ++layerGen;
+    var go = function (src) {
+      if (myGen !== layerGen) return;
+      var el = freeEl();
+      pendEl = el;
+      var wasPaused = curEl.paused;
+      var committed = false;
+      var commit = function () {
+        if (committed || pendEl !== el || myGen !== layerGen) return;
+        committed = true;
+        if (!wasPaused) curEl.pause();
+        curEl = el;
+        pendEl = null;
+        curLayer = target.layer;
+        started = true;
+        overlay.classList.add('hidden');
+        updateLayerCtl();
+        preloadNeighbors(cur, curLayer);
+      };
+      el.addEventListener('loadedmetadata', function onMeta() {
+        el.removeEventListener('loadedmetadata', onMeta);
+        if (pendEl !== el || myGen !== layerGen) return;
+        el.currentTime = curEl.currentTime;
+        if (wasPaused) { commit(); return; }
+        el.volume = curEl.volume;
+        el.muted = curEl.muted;
+        el.addEventListener('playing', function onPlay() {
+          el.removeEventListener('playing', onPlay);
+          commit();
+        });
+        var pp = el.play();
+        if (pp && pp['catch']) pp['catch'](function () { if (pendEl === el) pendEl = null; });
+      });
+      el.src = src;
+    };
+    if (blobs[target.token]) go(blobs[target.token]);
+    else preloadBlob(target.token, go);   // not preloaded yet: fetch, then switch
+  }
+  function layerStep(delta) {
+    if (!cur || curLayer == null || !cur.siblings || !cur.siblings.length) return;
+    var at = layerAt(cur, curLayer), t = at + delta;
+    if (at < 0 || t < 0 || t >= cur.siblings.length) return;
+    doLayerSwitch(cur.siblings[t]);
   }
 
   function showErr(msg) {
     elTitle.textContent = msg;
     setPlayingUI(false);
     if (retryTimer) return;
-    retryTimer = setTimeout(function () { retryTimer = null; pump(); }, 6000);
+    retryTimer = setTimeout(function () { retryTimer = null; if (order.length) playCurrent(); }, 6000);
   }
 
-  audio.addEventListener('playing', function () { errors = 0; setPlayingUI(true); overlay.classList.add('hidden'); });
-  audio.addEventListener('pause',   function () { setPlayingUI(false); });
-  audio.addEventListener('ended',   function () { advance(); });
-  audio.addEventListener('error',   function () {
-    errors++;
-    if (errors < 6) setTimeout(advance, 1200);
-    else showErr('playback error');
-  });
-  audio.addEventListener('timeupdate', function () {
-    if (seeking || !audio.duration) return;
-    elSeek.value = Math.round(audio.currentTime / audio.duration * 1000);
-    elCur.textContent = fmt(audio.currentTime);
-    elDur.textContent = fmt(audio.duration);
-  });
-  audio.addEventListener('loadedmetadata', function () { elDur.textContent = fmt(audio.duration); });
+  // ---- element events (bound to both players; each acts only as the active one)
+  function bindEl(el) {
+    el.addEventListener('playing', function () {
+      if (el !== curEl) return;
+      errors = 0; started = true; setPlayingUI(true); overlay.classList.add('hidden');
+    });
+    el.addEventListener('pause',   function () { if (el === curEl) setPlayingUI(false); });
+    el.addEventListener('ended',   function () { if (el === curEl) advance(); });
+    el.addEventListener('error',   function () {
+      if (el === pendEl) { pendEl = null; return; }
+      if (el !== curEl) return;
+      errors++;
+      if (errors < 6) setTimeout(advance, 1200);
+      else showErr('playback error');
+    });
+    el.addEventListener('timeupdate', function () {
+      if (el !== curEl || seeking || !curEl.duration) return;
+      elSeek.value = Math.round(curEl.currentTime / curEl.duration * 1000);
+      elCur.textContent = fmt(curEl.currentTime);
+      elDur.textContent = fmt(curEl.duration);
+    });
+    el.addEventListener('loadedmetadata', function () {
+      if (el === curEl) elDur.textContent = fmt(curEl.duration);
+    });
+  }
+  bindEl(audio); bindEl(alt);
 
+  // ---- controls ----
   elSeek.addEventListener('input',  function () { seeking = true; });
   elSeek.addEventListener('change', function () {
-    if (audio.duration) audio.currentTime = elSeek.value / 1000 * audio.duration;
+    if (curEl.duration) curEl.currentTime = elSeek.value / 1000 * curEl.duration;
     seeking = false;
   });
   document.getElementById('vol').addEventListener('input', function () {
-    audio.volume = this.value / 100; audio.muted = false; save();
+    curEl.volume = this.value / 100; curEl.muted = false;
+    if (pendEl) pendEl.volume = curEl.volume;
+    save();
   });
   btnPlay.addEventListener('click', toggle);
   document.getElementById('nextbtn').addEventListener('click', advance);
   document.getElementById('prev').addEventListener('click', prevTrack);
-  document.getElementById('shuffle').addEventListener('click', function () {
-    queue = []; history = []; current = null;
-    api('a=reshuffle', function () { pump(); });
+  btnShuf.addEventListener('click', function () {
+    mode = (mode === 'shuffle') ? 'seq' : 'shuffle';
+    try { localStorage.setItem('simsradiomode', mode); } catch (e) {}
+    applyModeUI();
+    rebuildOrder();     // turning shuffle on = fresh random list, right now
+    updateNext();
   });
+  btnDown.addEventListener('click', function () { layerStep(-1); });
+  btnUp.addEventListener('click', function () { layerStep(1); });
   overlay.addEventListener('click', function () {
     overlay.classList.add('hidden');
-    if (!started) { started = true; if (current) audio.play(); else pump(); }
-    else { audio.play(); }
+    toggle();
   });
   document.addEventListener('keydown', function (e) {
     if (e.code === 'Space') { e.preventDefault(); toggle(); }
     else if (e.key === 'n' || e.key === 'N') advance();
     else if (e.key === 'Backspace') { e.preventDefault(); prevTrack(); }
+    else if (e.key === '[') layerStep(-1);
+    else if (e.key === ']') layerStep(1);
   });
 
   function toggle() {
-    if (!started) { started = true; overlay.classList.add('hidden'); pump(); return; }
-    if (audio.paused) audio.play(); else audio.pause();
+    if (!started) {
+      started = true; overlay.classList.add('hidden');
+      if (cur) { var pp = curEl.play(); if (pp && pp['catch']) pp['catch'](function () {}); }
+      else if (order.length) playCurrent();
+      return;
+    }
+    if (curEl.paused) curEl.play(); else curEl.pause();
   }
 
-  // boot: ask the server for the first track (no playlist in page source)
+  // boot: fetch the library size, build the in-memory list, start playing
   loadPrefs();
-  pump();
-  // if the browser blocks the first autoplay, the overlay appears on play() reject
-  var origPlay = audio.play.bind(audio);
-  audio.play = function () {
-    var p = origPlay();
-    if (p && p.then) p.then(function () { started = true; overlay.classList.add('hidden'); });
-    if (p && p['catch']) p['catch'](function () { if (!started) overlay.classList.remove('hidden'); });
-    return p;
-  };
+  applyModeUI();
+  api('a=count', function (res) {
+    if (!res.count) { showErr(res.error || 'library empty'); return; }
+    COUNT = res.count;
+    buildSeq();
+    rebuildOrder();
+    playCurrent();
+  }, function () { showErr('network error'); });
 })();
 </script>
 </body>

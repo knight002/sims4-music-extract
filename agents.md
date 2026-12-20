@@ -510,6 +510,38 @@ Verified: PHP lint clean; `?a=next` returns 32-hex tokens; local md5 of every
 filename matches the server's `list` output and the API token; stream 200 +
 206 exact ranges; old 16-hex tokens and bad tokens → 400; library.json → 404;
 add→stream→remove loop proven with a test file (auto-detected, 189→188).
+
+# Session 8: shuffle toggle + seamless layer switching (Dec 20 2026)
+
+Two user-requested player features, both landing on a redesign of the ordering:
+
+1. **Shuffle became a toggle** (off = one-by-one in list order wrapping forever,
+   on = random deck; fresh shuffle on press and on deck exhaustion; preference
+   persisted in localStorage). User's constraint: the random list must live in
+   *browser memory* — "if you save a random list on file it will be accessed by
+   2 users". (PHP sessions were actually per-visitor via cookie, but the fix
+   taken was cleaner anyway:) **the server is now fully stateless** — session
+   code deleted entirely. API shrank to `?a=count` (library size) and
+   `?a=track&i=K` (metadata for the K-th file in sorted order, one at a time);
+   the browser builds `seq = [0..N-1]` and shuffles/keeps the deck in JS memory.
+2. **Layer up/down stepper** (▼ LAYER n ▲ + `[`/`]` keys). RE context that makes
+   this valid: the multi-layer files are granule-aligned *stems of the same
+   song* (layer 0 sparsest → 7 fullest, fullmix = normalized sum — sessions 3/4).
+   Server groups siblings by piece key (`filename` minus `_layerN`/`_fullmix`)
+   and returns `siblings:[{layer,token}]` with each track's metadata; duplicates
+   removed in session 4 may leave numbering gaps — stepper steps over them.
+   Seamless switch mechanics: adjacent layers are pre-fetched as **Blob URLs**
+   when a piece starts (`preloadNeighbors`, ±1); on click, the target Blob (or
+   a fresh fetch if not ready) loads on the *spare* `<audio>` element, synced to
+   the old element's exact `currentTime`, and elements swap on the new element's
+   `playing` event — no gap, no re-download. Guards: generation counter for
+   rapid clicks, `pendEl`/`curEl` identity checks in every shared event handler,
+   muted/volume inherited on switch, paused-switch commits on `loadedmetadata`,
+   blobs revoked + refetched per track (`clearBlobs`).
+   Verified headlessly: PHP lint; count/track JSON (siblings for piece 00005 =
+   layers 1–7, all tokens == local md5 of filenames); sibling stream 200;
+   bad index 400; page JS parses (esprima); zero .mp3 in page source; no
+   session/`a=next` references left in the file.
 - Root volume back to ~9 GB free. **The LAN Windows machine is no longer needed** —
   everything extracted is local; SMB would only be required for future work on
   `.snr` voices / SCHl audio or re-extraction from packages not yet mirrored.
