@@ -553,6 +553,13 @@ Two user-requested player features, both landing on a redesign of the ordering:
    porting the stepping logic to Python and walking real API data: 0↔7 with
    correct end disabling, neighbours ±1, and the two gap pieces ([0,2,5],
    [0,1,5] — duplicates removed in session 4) step across gaps correctly.
+    **Follow-up tweaks (same day, user):** layer fetching made strictly
+    on-demand — the ±1 neighbour Blob preloading was removed (it cost ~14 MB
+    per layered piece even when untouched); now press → fetch target (old
+    layer keeps playing) → swap at the same position when ready; visited
+    layers stay Blob-cached until the track changes. Shuffle mode no longer
+    persisted — the page always opens with shuffle ON (a stored 'seq' pref
+    had made it open off); toggle still works per session.
 - Root volume back to ~9 GB free. **The LAN Windows machine is no longer needed** —
   everything extracted is local; SMB would only be required for future work on
   `.snr` voices / SCHl audio or re-extraction from packages not yet mirrored.

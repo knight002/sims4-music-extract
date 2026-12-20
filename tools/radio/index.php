@@ -521,8 +521,6 @@ if ($action === 'track') {
       var s = JSON.parse(localStorage.getItem('simsradio') || '{}');
       if (typeof s.v === 'number') { curEl.volume = s.v; document.getElementById('vol').value = Math.round(s.v * 100); }
       if (s.m) curEl.muted = true;
-      var m = localStorage.getItem('simsradiomode');
-      if (m === 'seq' || m === 'shuffle') mode = m;
     } catch (e) {}
   }
 
@@ -612,8 +610,10 @@ if ($action === 'track') {
     btnPlay.innerHTML = on ? '&#10073;&#10073;' : '&#9654;';
   }
 
-  // ---- neighbour-layer preloading: fetch sibling layers as Blob URLs the
-  //      moment a piece starts, so a layer switch never waits on the network
+  // ---- layer Blob cache: a layer is fetched only when its button is pressed
+  //      (the current layer keeps playing while it downloads, so the swap is
+  //      still gapless); visited layers stay cached until the track changes,
+  //      so hopping back is instant. Nothing is spent on untouched layers.
   function clearBlobs() {
     for (var k in blobs) { try { URL.revokeObjectURL(blobs[k]); } catch (e) {} }
     blobs = {};
@@ -637,15 +637,6 @@ if ($action === 'track') {
     }
     if (cb) blobWait[tok].push(cb);
   }
-  function preloadNeighbors(inf, layer) {
-    if (layer == null || !inf.layers || inf.layers.length < 2) return;
-    var at = layerIndexOf(inf, layer), around = [at - 1, at + 1];
-    for (var k = 0; k < around.length; k++) {
-      var s = inf.layers[around[k]];
-      if (s) preloadBlob(s.token, function () {});
-    }
-  }
-
   // ---- queue playback ----
   function freeEl() { return curEl === audio ? alt : audio; }
 
@@ -661,7 +652,6 @@ if ($action === 'track') {
       showTrack(inf);
       updateNext();
       setPlayingUI(true);
-      preloadNeighbors(inf, inf.layer);
     });
   }
 
@@ -708,7 +698,6 @@ if ($action === 'track') {
         started = true;
         overlay.classList.add('hidden');
         updateLayerCtl();
-        preloadNeighbors(cur, curLayer);
       };
       el.addEventListener('loadedmetadata', function onMeta() {
         el.removeEventListener('loadedmetadata', onMeta);
@@ -727,7 +716,7 @@ if ($action === 'track') {
       el.src = src;
     };
     if (blobs[target.token]) go(blobs[target.token]);
-    else preloadBlob(target.token, go);   // not preloaded yet: fetch, then switch
+    else preloadBlob(target.token, go);   // fetch on demand; old layer plays meanwhile
   }
   function layerStep(delta) {
     if (!cur || curLayer == null || !cur.layers || cur.layers.length < 2) return;
@@ -786,7 +775,6 @@ if ($action === 'track') {
   document.getElementById('prev').addEventListener('click', prevTrack);
   btnShuf.addEventListener('click', function () {
     mode = (mode === 'shuffle') ? 'seq' : 'shuffle';
-    try { localStorage.setItem('simsradiomode', mode); } catch (e) {}
     applyModeUI();
     rebuildOrder();     // turning shuffle on = fresh random list, right now
     updateNext();

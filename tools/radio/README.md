@@ -36,7 +36,7 @@ Honest caveats:
   but if you ever want salted tokens, it's a one-line change in `scan_lib()`.
 
 ## Player features
-- **Shuffle toggle** (🔀 button, glows when on; preference persisted):
+- **Shuffle toggle** (🔀 button, glows when on; always starts shuffled):
   - **ON** — a fresh shuffled deck is built when shuffle is pressed (and when a
     deck runs out): every track plays exactly once per pass, no repeats within
     a pass, then a new random deck. Next = next card on the random list.
@@ -47,14 +47,14 @@ Honest caveats:
 - **Seamless layer switching** (▼ LAYER n ▲ stepper under the title, or `[` /
   `]` keys): multi-layer pieces are time-aligned stems of the same song
   (layer 0 = sparsest … layer 7 = fullest; verified granule-aligned during the
-  RE project). The stepper loads the neighbouring layer **as a Blob URL before
-  you need it** (adjacent layers are pre-fetched the moment a piece starts),
-  then starts it on a second hidden `<audio>` element at *exactly* the current
-  playback position and swaps elements the instant it's really playing — no
-  gap, no re-download, same moment in the song with different instrumentation.
-  Layers present for a piece come from the server's sibling list (duplicates
-  removed during extraction may leave gaps in the numbering — the stepper
-  steps over them).
+  RE project). Switching is **on-demand**: press the button and the target
+  layer is fetched while the current layer keeps playing — no wasted
+  bandwidth for layers you don't touch — then the swap happens on a second
+  hidden `<audio>` element at *exactly* the same playback position, the moment
+  the new layer is really going. Layers you have visited stay cached until the
+  track changes, so hopping back is instant. Layers present for a piece come
+  from the server's sibling list (duplicates removed during extraction may
+  leave gaps in the numbering — the stepper steps over them).
 - Controls: play/pause, next/prev (prev restarts after 3 s, then history), seek,
   volume (persisted), "up next" preview, auto-skip + retry on errors, keyboard
   shortcuts (space / N / backspace / `[` / `]`).
@@ -96,9 +96,8 @@ The library is re-scanned on every request, so dropping a file into
 
 ## Tuning
 - Limits: `LIMIT_NEXT` / `LIMIT_STREAM` constants in `index.php`.
-- Layer preloading: `preloadNeighbors()` fetches the ±1 adjacent layers per
-  piece; widen the `around` array to preload more (costs bandwidth, gains
-  instant jumps to any layer of the piece).
+- Layer caching: visited layers are Blob-cached per track (`blobs`, cleared in
+  `playCurrent`); to cache more (or less), change when `clearBlobs()` runs.
 - Visuals: `N` (particle count), particle size/alpha ranges, gem palette
   (`DEEP`/`MID`/`HIGH`/`SPEC`), light direction `L`, bevel `0.18`, facet
   `SHADE` — all in the `<script>` block.
