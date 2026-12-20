@@ -542,6 +542,17 @@ Two user-requested player features, both landing on a redesign of the ordering:
    layers 1–7, all tokens == local md5 of filenames); sibling stream 200;
    bad index 400; page JS parses (esprima); zero .mp3 in page source; no
    session/`a=next` references left in the file.
+   **Bug found by user (same day): layer buttons dead.** Server `siblings`
+   excludes the current layer, but `layerStep` indexed the current layer's
+   position *within siblings* → always -1 → the `at < 0` guard silently bailed
+   on every press (and ▼ always rendered disabled). Fix: client builds a
+   combined ordered list `cur.layers` = self + siblings (sorted by layer);
+   all stepping/button-state/neighbour-preload logic indexes that. Also:
+   blob-preload fetch failure now falls back to switching via the direct
+   stream URL instead of silently dropping the queued switch. Verified by
+   porting the stepping logic to Python and walking real API data: 0↔7 with
+   correct end disabling, neighbours ±1, and the two gap pieces ([0,2,5],
+   [0,1,5] — duplicates removed in session 4) step across gaps correctly.
 - Root volume back to ~9 GB free. **The LAN Windows machine is no longer needed** —
   everything extracted is local; SMB would only be required for future work on
   `.snr` voices / SCHl audio or re-extraction from packages not yet mirrored.

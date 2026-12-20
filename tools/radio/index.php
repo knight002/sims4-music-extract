@@ -576,16 +576,24 @@ if ($action === 'track') {
       }
     }
   }
-  function layerAt(inf, layer) {
-    for (var i = 0; i < inf.siblings.length; i++) if (inf.siblings[i].layer === layer) return i;
+  // full ordered layer list for a piece, INCLUDING the playing track itself
+  // (server 'siblings' excludes self — stepping must index the union)
+  function buildLayers(inf) {
+    var all = [{ layer: inf.layer, token: inf.token }];
+    for (var i = 0; i < (inf.siblings || []).length; i++) all.push(inf.siblings[i]);
+    all.sort(function (a, b) { return a.layer - b.layer; });
+    return all;
+  }
+  function layerIndexOf(inf, layer) {
+    for (var i = 0; i < inf.layers.length; i++) if (inf.layers[i].layer === layer) return i;
     return -1;
   }
   function updateLayerCtl() {
-    if (!cur || curLayer == null) return;
+    if (!cur || curLayer == null || !cur.layers) return;
     elLbl.textContent = 'LAYER ' + curLayer;
-    var at = layerAt(cur, curLayer);
+    var at = layerIndexOf(cur, curLayer);
     btnDown.disabled = at <= 0;
-    btnUp.disabled = at >= cur.siblings.length - 1;
+    btnUp.disabled = at >= cur.layers.length - 1;
   }
   function updateNext() {
     if (!order.length) { elNext.textContent = ''; return; }
@@ -621,15 +629,19 @@ if ($action === 'track') {
         var ws = blobWait[tok] || [];
         blobWait[tok] = null;
         for (var i = 0; i < ws.length; i++) ws[i](u);
-      })['catch'](function () { blobWait[tok] = null; });
+      })['catch'](function () {
+        var ws = blobWait[tok] || [];
+        blobWait[tok] = null;
+        for (var i = 0; i < ws.length; i++) ws[i](streamURL(tok));  // fall back to direct stream
+      });
     }
     if (cb) blobWait[tok].push(cb);
   }
   function preloadNeighbors(inf, layer) {
-    if (layer == null || !inf.siblings || !inf.siblings.length) return;
-    var at = layerAt(inf, layer), around = [at - 1, at + 1];
+    if (layer == null || !inf.layers || inf.layers.length < 2) return;
+    var at = layerIndexOf(inf, layer), around = [at - 1, at + 1];
     for (var k = 0; k < around.length; k++) {
-      var s = inf.siblings[around[k]];
+      var s = inf.layers[around[k]];
       if (s) preloadBlob(s.token, function () {});
     }
   }
@@ -640,6 +652,7 @@ if ($action === 'track') {
   function playCurrent() {
     getinfo(order[pos], function (inf) {
       cur = inf;
+      if (inf.layer != null) cur.layers = buildLayers(inf);
       if (pendEl) { pendEl.pause(); pendEl.removeAttribute('src'); pendEl = null; }
       clearBlobs();
       curEl.src = streamURL(inf.token);
@@ -717,10 +730,10 @@ if ($action === 'track') {
     else preloadBlob(target.token, go);   // not preloaded yet: fetch, then switch
   }
   function layerStep(delta) {
-    if (!cur || curLayer == null || !cur.siblings || !cur.siblings.length) return;
-    var at = layerAt(cur, curLayer), t = at + delta;
-    if (at < 0 || t < 0 || t >= cur.siblings.length) return;
-    doLayerSwitch(cur.siblings[t]);
+    if (!cur || curLayer == null || !cur.layers || cur.layers.length < 2) return;
+    var at = layerIndexOf(cur, curLayer), t = at + delta;
+    if (at < 0 || t < 0 || t >= cur.layers.length) return;
+    doLayerSwitch(cur.layers[t]);
   }
 
   function showErr(msg) {
